@@ -99,7 +99,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn lerp(a: u8, b: u8, t: f32) -> u8 {
-    f32::mul_add((f32::from(b) - f32::from(a)), t, f32::from(a))
+    f32::mul_add(f32::from(b) - f32::from(a), t, f32::from(a))
         .round()
         .clamp(0.0, 255.0) as u8
 }

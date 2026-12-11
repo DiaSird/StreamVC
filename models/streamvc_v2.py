@@ -43,8 +43,8 @@ from models.streaming import CausalConv1d, CausalConvTranspose1d, StreamingModul
 class ChannelNorm(nn.LayerNorm):
     """LayerNorm over the channels of a (B, C, T) tensor (per frame: streamable)."""
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return super().forward(x.transpose(1, 2)).transpose(1, 2)
+    def forward(self, input: torch.Tensor) -> torch.Tensor:  # noqa: A002 - LayerNorm's name
+        return super().forward(input.transpose(1, 2)).transpose(1, 2)
 
 
 class ConvNeXtBlock(nn.Module):

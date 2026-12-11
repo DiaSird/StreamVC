@@ -12,6 +12,7 @@ fixed (validation: the first `segment_seconds` and the last `ref_seconds`).
 from __future__ import annotations
 
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -56,8 +57,10 @@ class VoiceDataset(Dataset):
 
         roots = [root] if isinstance(root, (str, Path)) else list(root)
         paths, frames, rates = [], [], []
-        for r in roots:
-            p, f, sr = scan_audio(r, use_cache=use_index_cache)
+        # Roots are independent (often separate folders / disks): scan them in parallel.
+        with ThreadPoolExecutor(max(1, len(roots))) as pool:
+            scans = list(pool.map(lambda r: scan_audio(r, use_cache=use_index_cache), roots))
+        for p, f, sr in scans:
             paths += p
             frames.append(f)
             rates.append(sr)

@@ -1,10 +1,10 @@
 //! StreamVC desktop app (egui): live microphone conversion and file
-//! conversion with a macOS-style window.
+//! conversion with a macOS-style window. The same binary is the command-line
+//! tool: `stream-vc convert|live|devices ...` (see `cli.rs`).
 //!
 //! Models come from `python convert.py --ckpt X.ckpt --export_safetensors model.safetensors`.
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
+mod cli;
 mod theme;
 mod widgets;
 
@@ -45,7 +45,9 @@ struct App {
     view: View,
     model: Option<Arc<Model>>,
     model_path: Option<PathBuf>,
-    reference: Option<Reference>,
+    /// Target voices loaded in advance; `selected` is the one in use.
+    voices: Vec<Reference>,
+    selected: usize,
     // live
     devices: DeviceList,
     input: Option<String>,
@@ -73,7 +75,8 @@ impl App {
             view: View::Live,
             model: None,
             model_path: None,
-            reference: None,
+            voices: Vec::new(),
+            selected: 0,
             devices: DeviceList::default(),
             input: None,
             output: None,
@@ -91,15 +94,36 @@ impl App {
             message: None,
         };
         app.refresh_devices();
-        // A model / voice given on the command line: stream-vc-gui model.safetensors [voice.wav]
+        // Command line: stream-vc model.safetensors [voice1.wav voice2.wav ...]
         let mut args = std::env::args().skip(1).map(PathBuf::from);
         if let Some(model) = args.next() {
             app.load_model(model);
         }
-        if let Some(voice) = args.next() {
+        for voice in args {
             app.load_reference(voice);
         }
+        if !app.voices.is_empty() {
+            app.select_voice(0);
+        }
         app
+    }
+
+    /// The selected target voice.
+    fn reference(&self) -> Option<&Reference> {
+        self.voices.get(self.selected)
+    }
+
+    /// Use voice `index`; a running live session switches without restarting.
+    fn select_voice(&mut self, index: usize) {
+        let Some(voice) = self.voices.get(index) else {
+            return;
+        };
+        self.selected = index;
+        let name = file_name(&voice.path);
+        if let Some(session) = &self.session {
+            session.set_speaker(voice.speaker.clone());
+        }
+        self.info(format!("Target voice: {name}"));
     }
 
     fn info(&mut self, text: impl Into<String>) {
@@ -130,10 +154,15 @@ impl App {
                 ));
                 self.model = Some(Arc::clone(&model));
                 self.model_path = Some(path);
-                // The speaker embedding depends on the model.
-                if let Some(r) = self.reference.take() {
-                    self.load_reference(r.path);
+                // The speaker embeddings depend on the model.
+                let (paths, selected): (Vec<PathBuf>, usize) = (
+                    self.voices.drain(..).map(|v| v.path).collect(),
+                    self.selected,
+                );
+                for path in paths {
+                    self.load_reference(path);
                 }
+                self.selected = selected.min(self.voices.len().saturating_sub(1));
             }
             Err(e) => self.error(&e),
         }
@@ -151,15 +180,22 @@ impl App {
         });
         match result {
             Ok((seconds, speaker)) if seconds >= 0.1 => {
-                self.info(format!(
-                    "Target voice: {} ({seconds:.1} s)",
-                    file_name(&path)
-                ));
-                self.reference = Some(Reference {
+                let voice = Reference {
                     path,
                     seconds,
                     speaker,
-                });
+                };
+                let index = match self.voices.iter().position(|v| v.path == voice.path) {
+                    Some(i) => {
+                        self.voices[i] = voice; // reloaded (e.g. the file changed)
+                        i
+                    }
+                    None => {
+                        self.voices.push(voice);
+                        self.voices.len() - 1
+                    }
+                };
+                self.select_voice(index);
             }
             Ok(_) => self.message = Some(("The target voice is too short".into(), true)),
             Err(e) => self.error(&e),
@@ -167,7 +203,7 @@ impl App {
     }
 
     fn start_live(&mut self) {
-        let (Some(model), Some(reference)) = (self.model.clone(), self.reference.as_ref()) else {
+        let (Some(model), Some(reference)) = (self.model.clone(), self.reference()) else {
             return;
         };
         let config = LiveConfig {
@@ -198,11 +234,9 @@ impl App {
     }
 
     fn start_convert(&mut self) {
-        let (Some(model), Some(reference), Some(source)) = (
-            self.model.clone(),
-            self.reference.as_ref(),
-            self.source.clone(),
-        ) else {
+        let (Some(model), Some(reference), Some(source)) =
+            (self.model.clone(), self.reference(), self.source.clone())
+        else {
             return;
         };
         let reference_path = reference.path.clone();
@@ -365,29 +399,83 @@ impl App {
             }
         }
         ui.add_space(14.0);
-        section(ui, "Target voice");
-        match &self.reference {
-            Some(r) => {
-                ui.label(RichText::new(file_name(&r.path)).strong());
-                ui.label(
-                    RichText::new(format!("{:.1} s", r.seconds))
-                        .small()
-                        .color(theme::SECONDARY),
-                );
-            }
-            None => {
-                ui.label(RichText::new("None").color(theme::SECONDARY));
+        section(ui, "Target voices");
+        let mut pick = None;
+        let mut remove = None;
+        egui::ScrollArea::vertical()
+            .id_salt("voices")
+            .max_height(220.0)
+            .show(ui, |ui| {
+                for (i, voice) in self.voices.iter().enumerate() {
+                    let selected = i == self.selected;
+                    ui.horizontal(|ui| {
+                        let text = RichText::new(format!(
+                            "{}  {:.1} s",
+                            shorten(&file_name(&voice.path), 18),
+                            voice.seconds
+                        ))
+                        .color(if selected {
+                            Color32::WHITE
+                        } else {
+                            theme::TEXT
+                        });
+                        let button = egui::Button::new(text)
+                            .fill(if selected {
+                                theme::ACCENT
+                            } else {
+                                Color32::TRANSPARENT
+                            })
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(6))
+                            .min_size(vec2(ui.available_width() - 34.0, 26.0));
+                        if ui
+                            .add(button)
+                            .on_hover_text(voice.path.display().to_string())
+                            .clicked()
+                        {
+                            pick = Some(i);
+                        }
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Remove from the list")
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if self.voices.is_empty() {
+                    ui.label(RichText::new("No voice loaded").color(theme::SECONDARY));
+                }
+            });
+        if let Some(i) = pick {
+            self.select_voice(i);
+        }
+        if let Some(i) = remove {
+            self.voices.remove(i);
+            if self.voices.is_empty() {
+                self.stop_live();
+            } else {
+                let next = if self.selected > i {
+                    self.selected - 1
+                } else {
+                    self.selected
+                };
+                self.select_voice(next.min(self.voices.len() - 1));
             }
         }
         if ui
-            .add_enabled(self.model.is_some(), egui::Button::new("Choose voice…"))
+            .add_enabled(self.model.is_some(), egui::Button::new("Add voices…"))
+            .on_hover_text("WAV files of the voices to convert to; several at once")
             .clicked()
         {
-            if let Some(path) = rfd::FileDialog::new()
+            if let Some(paths) = rfd::FileDialog::new()
                 .add_filter("WAV audio", &["wav"])
-                .pick_file()
+                .pick_files()
             {
-                self.load_reference(path);
+                for path in paths {
+                    self.load_reference(path);
+                }
             }
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -413,26 +501,35 @@ impl App {
         let running = self.session.is_some();
         card(ui, |ui| {
             section(ui, "Devices");
-            ui.add_enabled_ui(!running, |ui| {
+            {
                 egui::Grid::new("devices")
                     .num_columns(2)
                     .spacing(vec2(12.0, 8.0))
                     .show(ui, |ui| {
                         ui.label("Input");
-                        device_combo(ui, "input", &mut self.input, &self.devices.inputs);
+                        ui.add_enabled_ui(!running, |ui| {
+                            device_combo(ui, "input", &mut self.input, &self.devices.inputs);
+                        });
                         ui.end_row();
                         ui.label("Output");
-                        device_combo(ui, "output", &mut self.output, &self.devices.outputs);
+                        ui.add_enabled_ui(!running, |ui| {
+                            device_combo(ui, "output", &mut self.output, &self.devices.outputs);
+                        });
                         ui.end_row();
                         ui.label("Block");
-                        ui.add(
+                        ui.add_enabled(
+                            !running,
                             egui::Slider::new(&mut self.chunk_frames, 1..=10)
                                 .custom_formatter(|v, _| format!("{:.0} ms", v * 20.0)),
                         );
                         ui.end_row();
                         ui.label("Pass-through");
                         ui.horizontal(|ui| {
-                            switch(ui, &mut self.passthrough);
+                            if switch(ui, &mut self.passthrough).changed() {
+                                if let Some(session) = &self.session {
+                                    session.set_passthrough(self.passthrough);
+                                }
+                            }
                             ui.label(
                                 RichText::new("play the microphone unconverted")
                                     .small()
@@ -441,7 +538,7 @@ impl App {
                         });
                         ui.end_row();
                     });
-            });
+            }
             if ui
                 .add_enabled(!running, egui::Button::new("Refresh devices"))
                 .clicked()
@@ -451,7 +548,7 @@ impl App {
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let ready = self.model.is_some() && self.reference.is_some();
+            let ready = self.model.is_some() && self.reference().is_some();
             if running {
                 if primary_button(ui, "Stop", theme::RED, true).clicked() {
                     self.stop_live();
@@ -464,7 +561,7 @@ impl App {
                 RichText::new("● Live").color(theme::GREEN).strong()
             } else if self.model.is_none() {
                 RichText::new("Open a model in the sidebar").color(theme::SECONDARY)
-            } else if self.reference.is_none() {
+            } else if self.reference().is_none() {
                 RichText::new("Choose a target voice in the sidebar").color(theme::SECONDARY)
             } else {
                 RichText::new("Ready").color(theme::SECONDARY)
@@ -565,8 +662,10 @@ impl App {
             });
         });
         ui.horizontal(|ui| {
-            let ready =
-                self.model.is_some() && self.reference.is_some() && self.source.is_some() && !busy;
+            let ready = self.model.is_some()
+                && self.reference().is_some()
+                && self.source.is_some()
+                && !busy;
             if primary_button(
                 ui,
                 if busy { "Converting…" } else { "Convert" },
@@ -632,6 +731,20 @@ fn file_name(path: &Path) -> String {
     )
 }
 
+/// "very_long_file_name.wav" -> "very_lon…name.wav" (at most `max` characters).
+fn shorten(name: &str, max: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max {
+        return name.to_owned();
+    }
+    let tail = max / 2;
+    let head = max - tail - 1;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(&chars[chars.len() - tail..]);
+    out
+}
+
 fn output_path(source: &Path) -> PathBuf {
     let stem = source
         .file_stem()
@@ -694,7 +807,7 @@ impl eframe::App for App {
         for path in dropped {
             match path.extension().and_then(|e| e.to_str()) {
                 Some("safetensors") => self.load_model(path),
-                Some("wav") if self.view == View::Convert && self.reference.is_some() => {
+                Some("wav") if self.view == View::Convert && self.reference().is_some() => {
                     self.source = Some(path);
                 }
                 Some("wav") => self.load_reference(path),
@@ -810,7 +923,38 @@ fn resize_grip(ui: &mut Ui) {
     }
 }
 
-fn main() -> eframe::Result {
+fn main() -> anyhow::Result<()> {
+    let first = std::env::args().nth(1);
+    if first.is_some_and(|a| cli::COMMANDS.contains(&a.as_str())) {
+        return cli::run();
+    }
+    hide_own_console();
+    run_gui().map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// The binary is a console program so the CLI prints to the terminal. When the
+/// GUI was started by double-click, Windows created a console just for us:
+/// release it so no empty console window stays open (from a terminal it is kept).
+#[cfg(windows)]
+fn hide_own_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    let mut ids = [0_u32; 2];
+    // SAFETY: plain Win32 calls; `ids` outlives the call and its length is passed.
+    unsafe {
+        if GetConsoleProcessList(ids.as_mut_ptr(), 2) == 1 {
+            FreeConsole();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_own_console() {}
+
+fn run_gui() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("StreamVC")

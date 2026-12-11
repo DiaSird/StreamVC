@@ -151,7 +151,8 @@ def test_adamw_groups_and_cosine_schedule():
         lr_decay_batches=110,
         lr_min_ratio=0.1,
     )
-    (opt_g, opt_d), _ = module.configure_optimizers()
+    optimizers, _ = module.configure_optimizers()
+    opt_g, opt_d = optimizers  # type: ignore[misc]
     for opt in (opt_g, opt_d):
         assert isinstance(opt, torch.optim.AdamW)
         decay, no_decay = opt.param_groups

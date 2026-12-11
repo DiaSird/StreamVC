@@ -1,5 +1,7 @@
-import pytest
 import math
+import time
+
+import pytest
 
 import numpy as np
 import soundfile as sf
@@ -112,7 +114,11 @@ def test_index_cache_picks_up_new_and_changed_files(tmp_path):
     assert sorted(int(r) for r in ds.file_rates) == [16000, 24000]
     assert len(VoiceDataset(tmp_path, segment_seconds=0.02)) == 3
 
-    # A rewritten file (new size) is re-read instead of served from cache.
+    # A replaced file (removed and written again: the folder changes) is
+    # re-read instead of served from cache. Rewriting a file in place is not
+    # noticed by design (see dataloaders/index.py); use_index_cache=False is.
+    (tmp_path / "short.wav").unlink()
+    time.sleep(0.05)
     write_wav(tmp_path / "short.wav", 3.0, 24000)
     assert len(VoiceDataset(tmp_path, segment_seconds=1.0)) == 3
 
@@ -123,3 +129,39 @@ def test_dataset_accepts_multiple_roots(tmp_path):
         write_wav(tmp_path / name / "a.wav", 1.5, 24000)
     ds = VoiceDataset([tmp_path / "x", tmp_path / "y", tmp_path / "missing"])
     assert len(ds) == 2
+
+
+def test_index_refresh_tracks_changes(tmp_path):
+    """The directory-mtime fast path still sees added, removed and changed files."""
+    import os
+    import time
+
+    import numpy as np
+    import soundfile as sf
+
+    from dataloaders import index as ix
+
+    def write(rel, seconds):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(path, np.zeros(int(16000 * seconds), np.float32), 16000)
+
+    def scan():
+        ix._MEMO.clear()
+        paths, frames, _ = ix.scan_audio(tmp_path)
+        return {os.path.relpath(p, tmp_path).replace(os.sep, "/"): int(n) for p, n in zip(paths, frames)}
+
+    write("a/1.wav", 1.0)
+    write("a/b/2.wav", 0.5)
+    assert scan() == {"a/1.wav": 16000, "a/b/2.wav": 8000}
+    assert (tmp_path / ix.MANIFEST_NAME).read_text().startswith("# streamvc-index v2")
+
+    time.sleep(0.05)  # distinct directory mtimes
+    write("a/b/3.wav", 0.25)  # added to an existing dir
+    write("c/d/4.wav", 0.1)  # new subtree
+    (tmp_path / "a/1.wav").unlink()  # removed
+    assert scan() == {"a/b/2.wav": 8000, "a/b/3.wav": 4000, "c/d/4.wav": 1600}
+
+    # Same process, unchanged manifest: memoized result.
+    first = ix.scan_audio(tmp_path)
+    assert ix.scan_audio(tmp_path) is first

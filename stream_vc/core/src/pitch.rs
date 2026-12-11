@@ -177,8 +177,11 @@ impl Pitch {
                 let n = sums[0];
                 let mean = sums[1] / n.max(1.0);
                 let prior = f64::from(self.prior_frames);
-                let var =
-                    f64::mul_add(prior, f64::from(self.prior_var), (n * mean).mul_add(-mean, sums[2])) / (n + prior);
+                let var = f64::mul_add(
+                    prior,
+                    f64::from(self.prior_var),
+                    (n * mean).mul_add(-mean, sums[2]),
+                ) / (n + prior);
                 let white = if voiced {
                     (lf - mean) / var.max(1e-4).sqrt()
                 } else {

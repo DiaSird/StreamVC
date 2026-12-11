@@ -117,6 +117,12 @@ python train.py fit -c configs/streamvc_small.yaml   # paper model, batch fitted
 python train.py fit -c configs/streamvc_paper.yaml   # paper settings (batch 128, LibriTTS)
 ```
 
+Finding the files is cached per folder in `.soundstorm_index.tsv` (headers and directory
+mtimes): later runs stat only the directories and list only those that changed, so the 33k files
+of LibriTTS-R train-clean-100 are indexed in 0.15 s instead of 25 s. Folders in `train_dir` are
+scanned in parallel. A file overwritten in place under the same name is not noticed; set
+`data.use_index_cache: false` once (or delete the file) after such edits.
+
 Before the first step, `prepare_data` fits the k-means centroids (`model.kmeans_path`) on random
 training files. `python train.py cache -c <config>` does only that plus the audio index, without
 training. Any value can be overridden on the command line, for example
@@ -243,22 +249,32 @@ python convert.py --ckpt lightning_logs/version_0/checkpoints/last.ckpt --export
 
 # 2. build and run (Rust 1.85+)
 cd stream_vc
-cargo run --release --bin stream-vc -- devices
-cargo run --release --bin stream-vc -- convert --model ../model.safetensors \
+cargo run --release -- devices
+cargo run --release -- convert --model ../model.safetensors \
     --source speech.wav --reference target_speaker.wav --output converted.wav --mode streaming --chunk-frames 1
-cargo run --release --bin stream-vc -- live --model ../model.safetensors --reference target_speaker.wav --chunk-frames 2
-cargo run --release --bin stream-vc-gui -- ../model.safetensors target_speaker.wav   # arguments optional
+cargo run --release -- live --model ../model.safetensors --reference target_speaker.wav --chunk-frames 2
+cargo run --release -- ../model.safetensors voice_a.wav voice_b.wav   # GUI (no subcommand; arguments optional)
 ```
 
-- `core/` (`stream_vc_core`): model, Yin, resampler, WAV I/O, live audio (cpal), and the
-  `stream-vc` CLI with the options of `convert.py` / `realtime.py`.
-- `gui/` (`stream_vc_gui`): macOS-style window (traffic-light title bar, sidebar, cards). Drop a
-  `.safetensors` model or a `.wav` voice on the window, pick devices, start / stop live
-  conversion with level meters and latency statistics, or convert files.
+- One binary, `stream_vc/target/release/stream-vc(.exe)`: started without a subcommand (or by
+  double-click) it opens the GUI; `stream-vc convert|live|devices ...` is the CLI with the
+  options of `convert.py` / `realtime.py`.
+- `core/` (`stream_vc_core`): model, Yin, resampler, WAV I/O, live audio (cpal).
+- `gui/` (`stream_vc_gui`, builds `stream-vc`): the CLI (`cli.rs`) and the macOS-style window (traffic-light title bar, sidebar, cards).
+  Load the target voices in advance (**Add voices…**, several WAV files at once, or drop them on
+  the window); each one's speaker embedding is computed once. Pick the input / output devices
+  and press **Start**: the microphone is converted to the selected voice and played on the
+  output device. Clicking another voice switches the target while live, without restarting or
+  a gap; **Pass-through** can be toggled live too (device check). Levels, compute time, RTF,
+  latency and dropouts update continuously. The **Convert file** page converts WAV files like
+  `convert.py`.
 - Audio files: WAV only (any PCM / float format, mixed to mono).
 - CPU timing of the Rust CLI (12.8 s LibriTTS utterance): v2 20 ms chunks p95 10.1 ms (70 ms
   end-to-end latency), offline RTF 0.036; v1 needs 40 ms chunks (p95 29.9 ms, 110 ms).
 - Fixtures for the parity tests: `python stream_vc/tools/make_fixtures.py`.
+- Existing checkpoints / exported `.pt` files, several at once, verified against PyTorch:
+  `python stream_vc/tools/pt_to_safetensors.py last.ckpt gen.pt --out-dir exported/`
+  (`-o file.safetensors` for one input, `--force` to overwrite, `--no-verify` to skip the check).
 
 ## Layout
 

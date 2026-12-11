@@ -611,11 +611,22 @@ impl Model {
         })
     }
 
+    fn condition(&self, speaker: &[f32]) -> Condition {
+        match &self.decoder {
+            Decoder::V1(d) => Condition::V1(d.condition(speaker)),
+            Decoder::V2(d) => Condition::V2(d.condition(speaker)),
+        }
+    }
+
+    /// Switch the target voice of a running stream (takes effect with the
+    /// next chunk; the layer histories are kept, so there is no gap).
+    pub fn set_speaker(&self, stream: &mut Stream, speaker: Vec<f32>) {
+        stream.condition = self.condition(&speaker);
+        stream.speaker = speaker;
+    }
+
     pub fn new_stream(&self, speaker: Vec<f32>, whitening: Whitening) -> Stream {
-        let condition = match &self.decoder {
-            Decoder::V1(d) => Condition::V1(d.condition(&speaker)),
-            Decoder::V2(d) => Condition::V2(d.condition(&speaker)),
-        };
+        let condition = self.condition(&speaker);
         Stream {
             content: self.content_layout.fresh(),
             decoder: self.decoder_layout.fresh(),

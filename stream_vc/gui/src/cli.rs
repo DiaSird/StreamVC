@@ -1,4 +1,5 @@
-//! Command-line StreamVC: file conversion and live microphone conversion.
+//! Command-line mode of the `stream-vc` binary: file conversion and live
+//! microphone conversion. Without a subcommand the binary opens the GUI.
 //!
 //!     stream-vc convert --model model.safetensors --source in.wav --reference voice.wav \
 //!         --output out.wav [--mode streaming|offline] [--chunk-frames 1]
@@ -21,8 +22,8 @@ use stream_vc_core::model::Model;
 use stream_vc_core::resample::resample;
 
 #[derive(Parser, Debug)]
-#[command(version, about = "StreamVC real-time voice conversion")]
-struct Cli {
+#[command(name = "stream-vc", version, about = "StreamVC real-time voice conversion (no subcommand: open the GUI)")]
+pub struct Cli {
     #[command(subcommand)]
     command: Command,
 }
@@ -76,7 +77,12 @@ enum Command {
     Devices,
 }
 
-fn main() -> Result<()> {
+/// First arguments that select command-line mode instead of the GUI.
+pub const COMMANDS: &[&str] = &[
+    "convert", "live", "devices", "help", "-h", "--help", "-V", "--version",
+];
+
+pub fn run() -> Result<()> {
     match Cli::parse().command {
         Command::Convert {
             model,

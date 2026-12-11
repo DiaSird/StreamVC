@@ -6,6 +6,7 @@ checkpoints/
 outputs/
 .token-optimizer/
 docs/claude/
+docs/sample
 
 # Config files
 configs/*_local.yaml

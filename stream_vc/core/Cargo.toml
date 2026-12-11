@@ -11,13 +11,8 @@ categories.workspace = true
 [lib]
 name = "stream_vc_core"
 
-[[bin]]
-name = "stream-vc"
-path = "src/bin/stream-vc.rs"
-
 [dependencies]
 anyhow.workspace = true
-clap.workspace = true
 cpal.workspace = true
 hound.workspace = true
 libm.workspace = true

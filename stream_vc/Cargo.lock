@@ -3392,7 +3392,6 @@ name = "stream_vc_core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "clap",
  "cpal",
  "hound",
  "libm",
@@ -3407,9 +3406,11 @@ name = "stream_vc_gui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clap",
  "eframe",
  "egui",
  "rfd",
+ "serde_json",
  "stream_vc_core",
 ]
 

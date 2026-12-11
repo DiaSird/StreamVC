@@ -122,6 +122,8 @@ struct Shared {
     in_level: f32,
     out_level: f32,
     error: Option<String>,
+    /// Target voice requested by `set_speaker`, picked up before the next block.
+    next_speaker: Option<Vec<f32>>,
 }
 
 fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
@@ -137,13 +139,13 @@ pub struct LiveSession {
     _input: cpal::Stream,
     _output: cpal::Stream,
     running: Arc<AtomicBool>,
+    passthrough_flag: Arc<AtomicBool>,
     shared: Arc<Mutex<Shared>>,
     worker: Option<JoinHandle<()>>,
     started: Instant,
     rate: u32,
     block: usize,
     names: (String, String),
-    passthrough: bool,
     model_latency_ms: f32,
     resample_ms: f32,
 }
@@ -208,6 +210,7 @@ impl LiveSession {
         let out_channels = usize::from(out_cfg.channels().max(1));
 
         let running = Arc::new(AtomicBool::new(true));
+        let passthrough_flag = Arc::new(AtomicBool::new(config.passthrough));
         let shared = Arc::new(Mutex::new(Shared::default()));
         // One block of silence so the first conversion has time to run.
         lock(&shared).outbox.extend(std::iter::repeat_n(0.0, block));
@@ -225,7 +228,7 @@ impl LiveSession {
                 Arc::clone(&shared),
                 Arc::clone(&model),
             );
-            let passthrough = config.passthrough;
+            let passthrough = Arc::clone(&passthrough_flag);
             std::thread::Builder::new()
                 .name("stream-vc-worker".into())
                 .spawn(move || {
@@ -239,7 +242,11 @@ impl LiveSession {
                         while mic.len() >= block {
                             let chunk: Vec<f32> = mic.drain(..block).collect();
                             let t = Instant::now();
-                            let out = if passthrough {
+                            let next_speaker = lock(&shared).next_speaker.take();
+                            if let Some(spk) = next_speaker {
+                                model.set_speaker(&mut stream, spk);
+                            }
+                            let out = if passthrough.load(Ordering::Relaxed) {
                                 chunk
                             } else {
                                 pending.extend(to_model.push(&chunk));
@@ -274,7 +281,13 @@ impl LiveSession {
         // ---- devices
         let err_shared = Arc::clone(&shared);
         let on_error = move |e: cpal::Error| {
-            lock(&err_shared).error = Some(e.to_string());
+            let mut s = lock(&err_shared);
+            match e.kind() {
+                // Glitch reports (e.g. a WASAPI capture discontinuity): the stream keeps
+                // running, so count it like a dropped block instead of stopping.
+                cpal::ErrorKind::Xrun => s.dropped += 1,
+                _ => s.error = Some(e.to_string()),
+            }
         };
         let in_shared = Arc::clone(&shared);
         let input_stream = input.build_input_stream::<f32, _, _>(
@@ -332,16 +345,26 @@ impl LiveSession {
             _input: input_stream,
             _output: output_stream,
             running,
+            passthrough_flag,
             shared,
             worker: Some(worker),
             started: Instant::now(),
             rate,
             block,
             names: (device_name(&input), device_name(&output)),
-            passthrough: config.passthrough,
             model_latency_ms: model.latency_ms(),
             resample_ms,
         })
+    }
+
+    /// Change the target voice while running (next block, no restart).
+    pub fn set_speaker(&self, speaker: Vec<f32>) {
+        lock(&self.shared).next_speaker = Some(speaker);
+    }
+
+    /// Monitor the microphone unconverted (true) or convert it (false).
+    pub fn set_passthrough(&self, on: bool) {
+        self.passthrough_flag.store(on, Ordering::Relaxed);
     }
 
     pub fn is_running(&self) -> bool {
@@ -356,6 +379,7 @@ impl LiveSession {
         let mean = times.iter().sum::<f32>() / times.len().max(1) as f32;
         let p95 = percentile(&times, 0.95);
         let (in_level, out_level) = (s.in_level, s.out_level);
+        let passthrough = self.passthrough_flag.load(Ordering::Relaxed);
         s.in_level = 0.0;
         s.out_level = 0.0;
         LiveStatus {
@@ -371,7 +395,7 @@ impl LiveSession {
             rtf: mean / block_ms,
             underruns: s.underruns,
             dropped: s.dropped,
-            latency_ms: if self.passthrough {
+            latency_ms: if passthrough {
                 block_ms + p95
             } else {
                 self.model_latency_ms + block_ms + p95 + self.resample_ms
@@ -379,7 +403,7 @@ impl LiveSession {
             in_level,
             out_level,
             elapsed_s: self.started.elapsed().as_secs_f32(),
-            passthrough: self.passthrough,
+            passthrough,
         }
     }
 

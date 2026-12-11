@@ -11,6 +11,8 @@ categories.workspace = true
 [dependencies]
 stream_vc_core.workspace = true
 anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
 eframe.workspace = true
 egui.workspace = true
 rfd.workspace = true
@@ -19,5 +21,5 @@ rfd.workspace = true
 workspace = true
 
 [[bin]]
-name = "stream-vc-gui"
+name = "stream-vc"
 path = "src/main.rs"
