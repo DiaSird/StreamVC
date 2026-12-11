@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StreamVC</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+  <div class="window" id="window">
+    <!-- Title bar with window controls and unified toolbar -->
+    <header class="titlebar">
+      <div class="traffic">
+        <span class="light red" data-i18n-title="light.close"></span>
+        <span class="light yellow" data-i18n-title="light.minimize"></span>
+        <span class="light green" id="zoom" data-i18n-title="light.zoom"></span>
+      </div>
+      <div class="title">StreamVC<span class="subtitle" id="subtitle" data-i18n="app.noModel"></span></div>
+      <div class="toolbar">
+        <div class="segmented" id="view-switch">
+          <button data-view="generate" class="active" data-i18n="tab.generate"></button>
+          <button data-view="train" data-i18n="tab.train"></button>
+          <button data-view="datasets" data-i18n="tab.datasets"></button>
+        </div>
+        <div class="segmented small" id="lang-switch"></div>
+        <span class="badge" id="device-badge">—</span>
+        <button class="tool-btn" id="toggle-sidebar" data-i18n-title="toolbar.sidebar">
+          <svg viewBox="0 0 20 20">
+            <rect x="2.5" y="3.5" width="15" height="13" rx="2.5" />
+            <line x1="7.5" y1="3.5" x2="7.5" y2="16.5" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="body">
+      <!-- Sidebar: model + history -->
+      <aside class="sidebar" id="sidebar">
+        <div class="side-section grow" data-side="train" hidden>
+          <div class="side-heading"><span data-i18n="side.configs"></span><button class="link" id="refresh-configs"
+              data-i18n="side.refresh"></button></div>
+          <ul class="history" id="config-list"></ul>
+        </div>
+        <div class="side-section grow" data-side="train" hidden>
+          <div class="side-heading"><span data-i18n="side.runs"></span><button class="link" id="refresh-runs"
+              data-i18n="side.refresh"></button></div>
+          <ul class="history" id="run-list"></ul>
+        </div>
+        <div class="side-section" data-side="generate">
+          <div class="side-heading" data-i18n="side.model"></div>
+          <select id="ckpt-select" class="field"></select>
+          <input id="ckpt-path" class="field" data-i18n-placeholder="side.ckptPath">
+          <div class="row">
+            <select id="device-select" class="field small">
+              <option value="" data-i18n="side.auto"></option>
+              <option value="cuda">GPU</option>
+              <option value="cpu">CPU</option>
+            </select>
+            <button class="btn" id="load-btn" data-i18n="side.load"></button>
+          </div>
+          <dl class="model-info" id="model-info"></dl>
+        </div>
+        <div class="side-section grow" data-side="generate">
+          <div class="side-heading"><span data-i18n="side.history"></span><button class="link" id="refresh-history"
+              data-i18n="side.refresh"></button></div>
+          <ul class="history" id="history"></ul>
+        </div>
+      </aside>
+
+      <!-- Train view: YAML editor + run monitor -->
+      <main class="content" data-view="train" hidden>
+        <section class="card">
+          <div class="card-head">
+            <h2><span data-i18n="train.config"></span><small id="config-title"></small></h2>
+            <div class="actions">
+              <button class="btn" id="config-format" data-i18n="train.format" title="Shift+Alt+F"></button>
+              <button class="btn" id="config-validate" data-i18n="train.validate"></button>
+              <button class="btn" id="config-save" data-i18n="train.save" title="Ctrl+S"></button>
+              <button class="btn" id="config-save-as" data-i18n="train.saveAs" title="Ctrl+Shift+S"></button>
+            </div>
+          </div>
+          <!-- Data folders (one or more each): written into data.train_dir / data.val_dir of the YAML -->
+          <div class="dir-grid">
+            <span data-i18n="train.trainDir"></span>
+            <div class="dir-list" id="train-dirs"></div>
+            <span data-i18n="train.valDir"></span>
+            <div class="dir-list" id="val-dirs"></div>
+          </div>
+          <div class="code-editor">
+            <pre class="code-highlight" aria-hidden="true"><code></code></pre>
+            <textarea id="config-editor" class="code-input" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off"></textarea>
+            <div class="completion" hidden><ul></ul><div class="completion-doc"></div></div>
+          </div>
+          <p class="hint editor-hint" data-i18n="train.editorHint"></p>
+          <pre class="console short" id="validate-output" hidden></pre>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2><span data-i18n="train.run"></span><span class="badge" id="train-state"></span><small
+                id="train-elapsed"></small></h2>
+            <div class="actions">
+              <button class="btn danger" id="train-kill" data-i18n="train.kill" data-i18n-title="train.killHint"
+                disabled></button>
+              <button class="btn" id="train-interrupt" data-i18n="train.interrupt" data-i18n-title="train.interruptHint"
+                disabled></button>
+              <button class="btn" id="train-cache" data-i18n="train.cache" data-i18n-title="train.cacheHint"></button>
+              <button class="btn" id="train-resume" data-i18n="train.resume" disabled></button>
+              <button class="btn primary" id="train-start" data-i18n="train.start"></button>
+            </div>
+          </div>
+          <!-- GPU and the estimated peak memory of the config in the editor -->
+          <div class="gpu-meter" id="gpu-meter" data-i18n-title="gpu.tooltip">
+            <div class="gpu-meter-head"><span id="gpu-name"></span><span id="gpu-usage"></span></div>
+            <div class="meter"><i id="gpu-bar"></i></div>
+            <p class="hint" id="gpu-detail"></p>
+          </div>
+          <p class="hint" data-i18n="train.hint"></p>
+          <div class="chart-wrap">
+            <canvas id="metrics-chart"></canvas>
+            <div class="legend" id="metrics-legend"></div>
+          </div>
+          <pre class="console" id="train-log"></pre>
+          <p class="hint" id="train-dir"></p>
+        </section>
+      </main>
+
+      <!-- Datasets view: resumable, verified dataset downloads (utils/downloader) -->
+      <main class="content" data-view="datasets" hidden>
+        <section class="card">
+          <div class="card-head">
+            <h2><span data-i18n="ds.title"></span><small id="ds-license"></small></h2>
+            <select id="ds-select" class="field small"></select>
+          </div>
+          <p class="hint" id="ds-desc"></p>
+          <div class="dir-grid">
+            <span data-i18n="ds.dest"></span>
+            <input class="field" id="ds-dest" spellcheck="false" data-i18n-placeholder="ds.destHint">
+            <button class="btn" id="ds-browse" data-i18n="train.browse"></button>
+            <span id="ds-free"></span>
+            <span data-i18n="ds.mirror"></span>
+            <select id="ds-mirror" class="field"></select>
+            <span></span><span></span>
+          </div>
+          <table class="ds-table">
+            <thead>
+              <tr>
+                <th><input type="checkbox" id="ds-all" data-i18n-title="ds.all"></th>
+                <th data-i18n="ds.file"></th>
+                <th class="num" data-i18n="ds.size"></th>
+                <th data-i18n="ds.status"></th>
+              </tr>
+            </thead>
+            <tbody id="ds-files"></tbody>
+          </table>
+          <div class="grid">
+            <label class="switch-row"><span data-i18n="ds.extract"></span>
+              <input type="checkbox" id="ds-extract" checked><i class="switch"></i></label>
+            <label class="switch-row"><span data-i18n="ds.keep"></span>
+              <input type="checkbox" id="ds-keep" checked><i class="switch"></i></label>
+          </div>
+          <p class="hint" id="ds-summary"></p>
+          <div class="row end">
+            <button class="btn" id="ds-cancel" data-i18n="ds.cancel" disabled></button>
+            <button class="btn primary" id="ds-start" data-i18n="ds.start"></button>
+          </div>
+        </section>
+
+        <section class="card" id="ds-progress" hidden>
+          <div class="card-head">
+            <h2><span data-i18n="ds.progress"></span><span class="badge" id="ds-state"></span></h2>
+          </div>
+          <div class="gpu-meter-head"><span id="ds-overall-label"></span><span id="ds-overall-value"></span></div>
+          <div class="meter ds-meter"><i id="ds-overall-bar"></i></div>
+          <p class="hint" id="ds-speed"></p>
+          <p class="hint error-text" id="ds-error" hidden></p>
+        </section>
+      </main>
+
+      <!-- Convert view -->
+      <main class="content" data-view="generate">
+        <!-- Optional: load an example pair of the paper's demo page -->
+        <section class="card">
+          <div class="card-head">
+            <h2 data-i18n="google.title"></h2>
+          </div>
+          <label class="switch-row"><span data-i18n="google.use"></span>
+            <input type="checkbox" id="google-use"><i class="switch"></i></label>
+          <div class="row google-row" id="google-select-row" hidden>
+            <select id="google-source" class="field"></select>
+            <select id="google-target" class="field"></select>
+          </div>
+          <div id="google-players" hidden></div>
+        </section>
+
+        <section class="card" id="content-card">
+          <div class="card-head">
+            <h2><span data-i18n="input.title"></span><small data-i18n="input.sub"></small></h2>
+          </div>
+          <div class="actions inline">
+            <button class="btn" data-record="source" data-i18n="common.record"></button>
+            <label class="btn"><span data-i18n="common.file"></span><input type="file" accept="audio/*"
+                data-file="source" hidden></label>
+          </div>
+          <div class="drop" data-drop="source">
+            <p data-i18n="input.drop"></p>
+          </div>
+        </section>
+
+        <section class="card" id="prompt-card">
+          <div class="card-head">
+            <h2><span data-i18n="prompt.title"></span><small data-i18n="prompt.sub"></small></h2>
+          </div>
+          <div class="actions inline">
+            <button class="btn" data-record="reference" data-i18n="common.record"></button>
+            <label class="btn"><span data-i18n="common.file"></span><input type="file" accept="audio/*"
+                data-file="reference" hidden></label>
+          </div>
+          <div class="drop" data-drop="reference">
+            <p data-i18n="prompt.drop"></p>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2 data-i18n="params.title"></h2>
+            <div class="segmented" id="mode-switch">
+              <button data-mode="streaming" class="active" data-i18n="params.streaming"></button>
+              <button data-mode="offline" data-i18n="params.offline"></button>
+            </div>
+          </div>
+          <p class="hint" id="mode-hint"></p>
+          <div class="grid" id="stream-options">
+            <label class="slider-row"><span data-i18n="params.chunk"></span>
+              <input type="range" id="chunk-frames" min="1" max="25" value="1"><output></output></label>
+          </div>
+        </section>
+
+        <div class="generate-bar">
+          <span class="hint" id="generate-hint"></span>
+          <button class="btn primary" id="generate-btn" disabled></button>
+        </div>
+
+        <!-- Live: microphone -> StreamVC -> speakers on this machine (utils/live.py) -->
+        <section class="card" id="live-card">
+          <div class="card-head">
+            <h2><span data-i18n="live.title"></span><span class="badge" id="live-state"></span></h2>
+            <div class="actions">
+              <button class="btn" id="live-refresh" data-i18n="live.refresh"></button>
+              <button class="btn primary" id="live-btn" disabled></button>
+            </div>
+          </div>
+          <p class="hint" data-i18n="live.hint"></p>
+          <div class="dir-grid">
+            <span data-i18n="live.input"></span>
+            <select id="live-input" class="field"></select>
+            <span data-i18n="live.output"></span>
+            <select id="live-output" class="field"></select>
+          </div>
+          <label class="switch-row"><span data-i18n="live.passthrough"></span>
+            <input type="checkbox" id="live-passthrough"><i class="switch"></i></label>
+          <div class="gpu-meter-head"><span data-i18n="live.inLevel"></span><span id="live-in-value"></span></div>
+          <div class="meter"><i id="live-in-bar"></i></div>
+          <div class="gpu-meter-head"><span data-i18n="live.outLevel"></span><span id="live-out-value"></span></div>
+          <div class="meter"><i id="live-out-bar"></i></div>
+          <p class="hint" id="live-hint"></p>
+          <dl class="stats" id="live-stats"></dl>
+        </section>
+
+        <section class="card" id="result-card" hidden>
+          <div class="card-head">
+            <h2><span data-i18n="result.title"></span><small id="result-title"></small></h2>
+          </div>
+          <div id="players"></div>
+          <div id="google-result" hidden>
+            <h3 class="group-title" data-i18n="google.resultTitle"></h3>
+            <div id="google-result-players"></div>
+          </div>
+          <dl class="stats" id="stats"></dl>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Recording sheet -->
+  <div class="sheet-backdrop" id="record-sheet" hidden>
+    <div class="sheet">
+      <h3 data-i18n="rec.title"></h3>
+      <canvas id="level-meter" width="320" height="48"></canvas>
+      <p class="timer" id="record-timer"></p>
+      <div class="row end">
+        <button class="btn" id="record-cancel" data-i18n="rec.cancel"></button>
+        <button class="btn primary" id="record-stop" data-i18n="rec.stop"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- "Save as" sheet -->
+  <div class="sheet-backdrop" id="name-sheet" hidden>
+    <div class="sheet">
+      <h3 data-i18n="train.saveAsTitle"></h3>
+      <input class="field" id="name-input" placeholder="my_config">
+      <p class="hint" data-i18n="train.nameHint"></p>
+      <div class="row end">
+        <button class="btn" id="name-cancel" data-i18n="rec.cancel"></button>
+        <button class="btn primary" id="name-ok" data-i18n="train.save"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="/static/i18n.js"></script>
+  <script src="/static/app.js"></script>
+  <script src="/static/yaml_editor.js"></script>
+  <script src="/static/train.js"></script>
+  <script src="/static/datasets.js"></script>
+</body>
+
+</html>

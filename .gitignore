@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+lightning_logs/
+checkpoints/
+outputs/
+.token-optimizer/
+docs/claude/
+
+# Config files
+configs/*_local.yaml
+configs/streamvc_small_6GB.yaml

@@ -1,0 +1,20 @@
+# Core runtime dependencies.
+# Install a CUDA build of torch first (pick the index matching your driver), e.g.:
+#   uv pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cu134
+# Tested with torch 2.15.0+cu134 and pytorch-lightning 2.6.6.
+torch>=2.15
+pytorch-lightning>=2.6.6
+jsonargparse[signatures]>=4.35
+soundfile>=0.12
+numpy>=1.26
+# HuBERT teacher for the training pseudo-labels (utils/teacher.py).
+transformers>=4.45
+# Web UI config editor and memory estimate.
+pyyaml>=6
+# Hugging Face dataset mirror (parquet shards) in utils/downloader/hf.py.
+pyarrow>=15
+# Live microphone -> speaker conversion (realtime.py, web UI Live tab).
+sounddevice>=0.5
+
+# Development only.
+pytest>=8

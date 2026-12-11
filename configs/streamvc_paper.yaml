@@ -1,0 +1,75 @@
+# StreamVC - paper settings (Yang et al. 2024, arXiv:2401.03078).
+# Usage: python train.py fit -c configs/streamvc_paper.yaml
+#
+# Paper: 16 kHz, all LibriTTS train subsets (555 h, 2311 speakers), k-means
+# centroids from train-clean-100, batch 128, 1.3M training steps.
+# Values the paper does not state (segment length, reference length,
+# learning rate, clipping) follow SoundStream / common practice and are
+# marked "not in the paper".
+#
+# Steps: training is a GAN with manual optimization; Lightning counts the
+# generator and the discriminator step, so one batch = 2 steps and
+# 1.3M batches = max_steps 2,600,000.
+seed_everything: 42
+
+trainer:
+  accelerator: auto
+  devices: auto
+  precision: 32-true
+  max_steps: 2600000
+  log_every_n_steps: 100
+  val_check_interval: 5000 # batches
+  check_val_every_n_epoch: null
+  callbacks:
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        monitor: val/loss
+        save_top_k: 3
+        filename: "{step:08d}-{val/loss:.3f}"
+        auto_insert_metric_name: false
+    # Periodic checkpoint for resuming: keeps the newest one plus last.ckpt.
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        every_n_train_steps: 4000
+        save_top_k: 1
+        save_last: true
+        filename: "step{step:08d}"
+        auto_insert_metric_name: false
+
+model:
+  content_channels: 64 # content encoder C (paper)
+  content_dim: 64 # D (paper)
+  speaker_channels: 32 # speaker encoder C (paper)
+  speaker_dim: 64
+  decoder_channels: 40 # decoder C (paper)
+  lookahead: 2 # frames: 60 ms architectural latency (paper)
+  use_f0: true
+  sample_rate: 16000
+  teacher_name: facebook/hubert-base-ls960 # paper: HuBERT-Base (Apache-2.0)
+  teacher_layer: 7 # paper: 7th transformer layer
+  num_units: 100 # paper: 100 k-means centroids
+  kmeans_path: outputs/kmeans/hubert_base_l7_k100.pt
+  kmeans_frames: 2000000 # ~11 h of train-clean-100
+  lambda_adv: 1.0 # SoundStream weights (paper)
+  lambda_feat: 100.0
+  lambda_rec: 1.0
+  lambda_ce: 1.0 # not in the paper
+  disc_start: 0
+  lr_g: 0.0001 # not in the paper (SoundStream)
+  lr_d: 0.0001
+  betas: [0.5, 0.9]
+  grad_clip: 10.0 # not in the paper
+
+data:
+  # One folder or a list of folders, searched recursively for .wav/.flac/.ogg/.mp3.
+  train_dir:
+    - data/LibriTTS/train-clean-100 # k-means uses random files of all folders
+    - data/LibriTTS/train-clean-360
+    - data/LibriTTS/train-other-500
+  val_dir: data/LibriTTS/dev-clean # null disables validation
+  segment_seconds: 1.28 # not in the paper
+  ref_seconds: 3.0 # not in the paper
+  val_segment_seconds: 2.56
+  batch_size: 128 # paper
+  num_workers: 8
+  pin_memory: true

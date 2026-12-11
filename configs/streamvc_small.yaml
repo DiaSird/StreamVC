@@ -1,0 +1,80 @@
+# StreamVC - paper model on a single 6 GB GPU.
+# Usage: python train.py fit -c configs/streamvc_small.yaml
+#
+# Same networks as configs/streamvc_paper.yaml (the converter is the paper's
+# size: real-time on one CPU core); only the batch is smaller and the
+# discriminator starts after a reconstruction-only warm-up, which makes
+# small-batch GAN training more stable.
+#
+# Steps: one batch = 2 Lightning steps once the discriminator runs
+# (generator + discriminator), 1 step before.
+#
+# Japanese / multilingual data: HuBERT-Base was trained on English only. For a
+# mix with Japanese, facebook/wav2vec2-xls-r-300m (Apache-2.0, 128 languages)
+# is a permissive multilingual teacher, e.g.
+#   teacher_name: facebook/wav2vec2-xls-r-300m
+#   teacher_layer: 12
+#   kmeans_path: outputs/kmeans/xlsr300m_l12_k100.pt
+seed_everything: 42
+
+trainer:
+  accelerator: auto
+  devices: 1
+  precision: bf16-mixed # activations ~0.34 GB per audio-second of a batch (fp32: 0.59)
+  max_steps: 600000 # ~300k batches
+  log_every_n_steps: 50
+  val_check_interval: 2000 # batches
+  check_val_every_n_epoch: null
+  callbacks:
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        monitor: val/loss
+        save_top_k: 3
+        filename: "{step:08d}-{val/loss:.3f}"
+        auto_insert_metric_name: false
+    # Periodic checkpoint for resuming: keeps the newest one plus last.ckpt.
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        every_n_train_steps: 2000
+        save_top_k: 1
+        save_last: true
+        filename: "step{step:08d}"
+        auto_insert_metric_name: false
+
+model:
+  content_channels: 64
+  content_dim: 64
+  speaker_channels: 32
+  speaker_dim: 64
+  decoder_channels: 40
+  lookahead: 2 # 60 ms architectural latency
+  use_f0: true
+  sample_rate: 16000
+  teacher_name: facebook/hubert-base-ls960
+  teacher_layer: 7
+  num_units: 100
+  kmeans_path: outputs/kmeans/hubert_base_l7_k100.pt
+  kmeans_frames: 1000000 # ~5.6 h of audio
+  lambda_adv: 1.0
+  lambda_feat: 100.0
+  lambda_rec: 1.0
+  lambda_ce: 1.0
+  disc_start: 20000 # batches of reconstruction-only warm-up
+  lr_g: 0.0001
+  lr_d: 0.0001
+  betas: [0.5, 0.9]
+  grad_clip: 10.0
+
+data:
+  # One folder or a list of folders, searched recursively for .wav/.flac/.ogg/.mp3.
+  train_dir:
+    - data/LibriTTS/train-clean-100 # k-means uses random files of all folders
+    - data/LibriTTS/train-clean-360
+    - data/LibriTTS/train-other-500
+  val_dir: data/LibriTTS/dev-clean # null disables validation
+  segment_seconds: 1.28
+  ref_seconds: 3.0
+  val_segment_seconds: 2.56
+  batch_size: 8 # 8 x 1.28 s: ~4.8 GB peak (bf16) on a 6 GB GPU
+  num_workers: 4
+  pin_memory: true
