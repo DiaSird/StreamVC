@@ -26,6 +26,12 @@ from api_error import ApiError
 GB = 2**30
 ACT_GB_PER_SECOND = {"16": 0.34, "32": 0.59, "64": 1.18}  # audio seconds per batch
 ACT_OFFSET_GB = {"16": 0.02, "32": 0.14, "64": 0.28}
+# StreamVC-v2 (ConvNeXt + iSTFT generator, MPD + MRD discriminators): fitted
+# to the peak *reserved* memory of real training runs (bf16, batch 8 / 10 x
+# 1.28 s: 4.90 / 5.86 GB); its allocator overhead is larger than v1's, hence
+# the negative offset. fp32 scaled by the allocated-memory ratio (x1.57).
+ACT_GB_PER_SECOND_V2 = {"16": 0.34, "32": 0.53, "64": 1.06}
+ACT_OFFSET_GB_V2 = {"16": -0.39, "32": -0.39, "64": -0.39}
 HUBERT_BASE_L7_GB = 0.22  # fp32 weights of layers 1..7 + front-end
 HUBERT_BASE_L7_PARAMS = 55e6
 CUDA_CONTEXT_GB = 0.3  # driver context, not seen by the PyTorch allocator
@@ -53,7 +59,9 @@ def count_parameters(model_args: dict) -> tuple[int, int]:
         gen = StreamVC(**kwargs)
         disc = Discriminators(
             int(model_args.get("wave_scales", 3)),
-            stft_ffts=tuple(model_args.get("stft_ffts", ())),
+            stft_ffts=tuple(model_args.get("stft_ffts") or ()),
+            mpd_periods=tuple(model_args.get("mpd_periods") or ()),
+            mrd_ffts=tuple(model_args.get("mrd_ffts") or ()),
         )
     count = lambda m: sum(p.numel() for p in m.parameters())  # noqa: E731
     return count(gen), count(disc)
@@ -137,7 +145,9 @@ def estimate(text: str) -> dict:
     kind = _precision_kind(trainer.get("precision"))
     param_bytes = 8 if kind == "64" else 4
     static = 4 * (gen + disc) * param_bytes / GB  # weights, grads, Adam m and v
-    step = ACT_GB_PER_SECOND[kind] * seconds + ACT_OFFSET_GB[kind]
+    v2 = model.get("architecture") == "v2"
+    per_second = (ACT_GB_PER_SECOND_V2 if v2 else ACT_GB_PER_SECOND)[kind]
+    step = per_second * seconds + (ACT_OFFSET_GB_V2 if v2 else ACT_OFFSET_GB)[kind]
     total = (static + teacher + step) * ALLOCATOR_OVERHEAD + CUDA_CONTEXT_GB
     return {
         "uses_gpu": uses_gpu,

@@ -9,12 +9,24 @@ from models.pitch import PitchEnergy
 from models.streaming import streaming
 from models.streamvc import HOP, StreamVC
 
+SMALL = {
+    "v1": dict(content_channels=8, speaker_channels=4, decoder_channels=4),
+    "v2": dict(
+        architecture="v2",
+        content_channels=32,
+        speaker_channels=16,
+        speaker_dim=16,
+        decoder_channels=16,
+        encoder_blocks=2,
+        decoder_blocks=2,
+    ),
+}
+ARCHS = pytest.mark.parametrize("arch", ["v1", "v2"])
 
-def small_model(**kw) -> StreamVC:
+
+def small_model(arch: str = "v1", **kw) -> StreamVC:
     torch.manual_seed(0)
-    return StreamVC(
-        content_channels=8, speaker_channels=4, decoder_channels=4, **kw
-    ).eval()
+    return StreamVC(**SMALL[arch], **kw).eval()
 
 
 def speech_like(seconds: float, sr: int = 16000, seed: int = 0) -> torch.Tensor:
@@ -29,8 +41,9 @@ def speech_like(seconds: float, sr: int = 16000, seed: int = 0) -> torch.Tensor:
     return wav
 
 
-def test_shapes_and_alignment():
-    model = small_model()
+@ARCHS
+def test_shapes_and_alignment(arch):
+    model = small_model(arch)
     wav = speech_like(1.0)[None].repeat(2, 1)
     spk = model.speaker_embedding(wav, torch.tensor([16000, 8000]))
     out, logits = model(wav, spk)
@@ -41,9 +54,10 @@ def test_shapes_and_alignment():
     assert conv.shape == (1, int(0.77 * 16000))
 
 
-def test_causality():
+@ARCHS
+def test_causality(arch):
     """Changing input after sample n never changes output before sample n."""
-    model = small_model()
+    model = small_model(arch)
     wav = speech_like(1.0)[None]
     spk = model.speaker_embedding(wav)
     base, base_logits = model(wav, spk, whitening="running")
@@ -58,9 +72,10 @@ def test_causality():
     assert not torch.allclose(out[:, cut:], base[:, cut:])
 
 
+@ARCHS
 @pytest.mark.parametrize("chunk_frames", [1, 3])
-def test_streaming_matches_offline(chunk_frames):
-    model = small_model()
+def test_streaming_matches_offline(arch, chunk_frames):
+    model = small_model(arch)
     wav = speech_like(1.2)[None].repeat(2, 1)
     wav[1] *= 0.5
     spk = model.speaker_embedding(wav)
@@ -111,3 +126,40 @@ def test_whitening_removes_pitch_level():
     high = pitch(tone(220.0)[None])
     assert (low[0, 1, 3:] - high[0, 1, 3:]).abs().max() < 0.15
     assert low[0, 1].abs().max() > 0.5  # the contour is still there
+
+
+def test_v2_latency_budget():
+    """The iSTFT overlap must fit in the lookahead (latency stays 60 ms)."""
+    with pytest.raises(ValueError):
+        small_model("v2", lookahead=0)
+    assert small_model("v2", lookahead=1).latency_ms == pytest.approx(40.0)
+
+
+def test_adamw_groups_and_cosine_schedule():
+    from models.lightning_module import StreamVCModule
+
+    module = StreamVCModule(
+        **SMALL["v2"],
+        wave_scales=0,
+        stft_ffts=(),
+        mpd_periods=(2, 3),
+        mrd_ffts=(256,),
+        optimizer="adamw",
+        weight_decay=0.01,
+        lr_schedule="cosine",
+        warmup_batches=10,
+        lr_decay_batches=110,
+        lr_min_ratio=0.1,
+    )
+    (opt_g, opt_d), _ = module.configure_optimizers()
+    for opt in (opt_g, opt_d):
+        assert isinstance(opt, torch.optim.AdamW)
+        decay, no_decay = opt.param_groups
+        assert decay["weight_decay"] == 0.01 and no_decay["weight_decay"] == 0.0
+        assert all(p.ndim > 1 for p in decay["params"])
+    assert module._lr_factor(0) == pytest.approx(0.1)
+    assert module._lr_factor(10) == pytest.approx(1.0)
+    assert module._lr_factor(110) == pytest.approx(0.1)
+    wav = speech_like(0.64)[None].repeat(2, 1)
+    outs = module.discriminator(wav)
+    assert len(outs) == 3 and all(torch.isfinite(o[0]).all() for o in outs)

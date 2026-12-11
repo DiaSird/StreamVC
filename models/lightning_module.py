@@ -5,6 +5,12 @@ Generator loss = lambda_adv * adversarial + lambda_feat * feature
                + lambda_ce * content cross-entropy (HuBERT pseudo-labels).
 The first three weights follow SoundStream (1, 100, 1), as in the paper.
 
+Optimizer: the paper inherits SoundStream's Adam (lr 1e-4, betas (0.5, 0.9),
+no weight decay); AdamW with weight_decay=0 is the same update. StreamVC-v2
+configs use AdamW (decoupled weight decay on matrices / conv kernels only,
+not on biases, norms, layer scales or weight-norm gains) with a warm-up and
+cosine learning-rate decay, stepped once per batch.
+
 Timing: output frame t is compared with input frame t - lookahead (paper:
 2 frames), and the content encoder's frame t predicts the pseudo-label of
 frame t - lookahead as well.
@@ -18,6 +24,7 @@ column of metrics.csv (and the web UI chart) counts batches.
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any, cast
 
 import pytorch_lightning as pl
@@ -48,12 +55,22 @@ class StreamVCModule(pl.LightningModule):
         kmeans_path: Centroid file; fitted on the training data if missing.
         kmeans_frames: 20 ms frames used to fit k-means.
     Args (losses and optimization):
+        architecture: "v1" (paper) or "v2" (ConvNeXt encoders + iSTFT decoder).
+        encoder_blocks, decoder_blocks, speaker_heads, istft_n_fft, istft_hop:
+            v2 network settings (see models/streamvc.py).
         lambda_adv, lambda_feat, lambda_rec, lambda_ce: Loss weights.
         disc_start: Batches trained with reconstruction + content loss only
             before the discriminator starts (0 = from the beginning).
         lr_g, lr_d, betas: Adam settings (SoundStream: 1e-4, (0.5, 0.9)).
+        optimizer: "adam" (paper) or "adamw".
+        weight_decay: AdamW decoupled weight decay (only with "adamw").
+        lr_schedule: "constant" (paper) or "cosine" (linear warm-up, then
+            cosine decay to lr_min_ratio * lr at lr_decay_batches).
+        warmup_batches, lr_decay_batches, lr_min_ratio: Schedule settings.
         grad_clip: Gradient norm clipping (null = off).
-        wave_scales, stft_ffts: Discriminator configuration.
+        wave_scales, stft_ffts: v1 discriminators (MelGAN waveform, STFT).
+        mpd_periods, mrd_ffts: v2 discriminators (HiFi-GAN multi-period,
+            multi-resolution spectrogram); empty = off.
     """
 
     def __init__(
@@ -66,6 +83,12 @@ class StreamVCModule(pl.LightningModule):
         lookahead: int = 2,
         use_f0: bool = True,
         sample_rate: int = 16000,
+        architecture: str = "v1",
+        encoder_blocks: int = 6,
+        decoder_blocks: int = 8,
+        speaker_heads: int = 4,
+        istft_n_fft: int = 320,
+        istft_hop: int = 80,
         teacher_name: str = "facebook/hubert-base-ls960",
         teacher_layer: int = 7,
         num_units: int = 100,
@@ -79,9 +102,17 @@ class StreamVCModule(pl.LightningModule):
         lr_g: float = 1e-4,
         lr_d: float = 1e-4,
         betas: tuple[float, float] = (0.5, 0.9),
+        optimizer: str = "adam",
+        weight_decay: float = 0.0,
+        lr_schedule: str = "constant",
+        warmup_batches: int = 0,
+        lr_decay_batches: int = 0,
+        lr_min_ratio: float = 0.0,
         grad_clip: float | None = 10.0,
         wave_scales: int = 3,
         stft_ffts: tuple[int, ...] = (1024, 512, 256),
+        mpd_periods: tuple[int, ...] = (),
+        mrd_ffts: tuple[int, ...] = (),
     ) -> None:
         super().__init__()
         self.save_hyperparameters()
@@ -96,8 +127,27 @@ class StreamVCModule(pl.LightningModule):
             lookahead=lookahead,
             use_f0=use_f0,
             sample_rate=sample_rate,
+            architecture=architecture,
+            encoder_blocks=encoder_blocks,
+            decoder_blocks=decoder_blocks,
+            speaker_heads=speaker_heads,
+            istft_n_fft=istft_n_fft,
+            istft_hop=istft_hop,
         )
-        self.discriminator = Discriminators(wave_scales, stft_ffts=tuple(stft_ffts))
+        if optimizer not in ("adam", "adamw"):
+            raise ValueError(f"optimizer must be 'adam' or 'adamw', not {optimizer!r}")
+        if lr_schedule not in ("constant", "cosine"):
+            raise ValueError(
+                f"lr_schedule must be 'constant' or 'cosine', not {lr_schedule!r}"
+            )
+        if lr_schedule == "cosine" and lr_decay_batches <= warmup_batches:
+            raise ValueError("lr_decay_batches must be larger than warmup_batches")
+        self.discriminator = Discriminators(
+            wave_scales,
+            stft_ffts=tuple(stft_ffts),
+            mpd_periods=tuple(mpd_periods),
+            mrd_ffts=tuple(mrd_ffts),
+        )
         self.mel_loss = MultiScaleMelLoss(sample_rate)
         self._teacher: Teacher | None = None  # created in on_fit_start; never saved
         self.batches_seen = 0
@@ -172,6 +222,7 @@ class StreamVCModule(pl.LightningModule):
 
         rec = self.mel_loss(r["fake"], r["real"])
         g_loss = h.lambda_rec * rec + h.lambda_ce * r["ce"]
+
         if adversarial:
             adv, feat = generator_losses(
                 self.discriminator(r["real"]), self.discriminator(r["fake"])
@@ -179,16 +230,24 @@ class StreamVCModule(pl.LightningModule):
             g_loss = g_loss + h.lambda_adv * adv + h.lambda_feat * feat
             self.log("train/g_adv", adv, batch_size=bs)
             self.log("train/feat", feat, batch_size=bs)
+
         opt_g.zero_grad(set_to_none=True)
         self.manual_backward(g_loss)
         self._clip(opt_g)
         opt_g.step()
+
         self.batches_seen += 1
+        schedulers = self.lr_schedulers()
+        if isinstance(schedulers, list):  # [generator, discriminator]
+            schedulers[0].step()  # type: ignore[call-arg]
+            if adversarial:  # the discriminator schedule starts at disc_start
+                schedulers[1].step()  # type: ignore[call-arg]
 
         self.log("train/loss", rec, prog_bar=True, batch_size=bs)
         self.log("train/acc", r["acc"], prog_bar=True, batch_size=bs)
         self.log("train/ce", r["ce"], batch_size=bs)
         self.log("train/g_loss", g_loss, batch_size=bs)
+        self.log("train/lr", opt_g.param_groups[0]["lr"], batch_size=bs)
 
     def _clip(self, optimizer) -> None:
         h: Any = self.hparams
@@ -208,12 +267,52 @@ class StreamVCModule(pl.LightningModule):
         self.log("val/ce", r["ce"], batch_size=bs, sync_dist=True)
 
     # -------------------------------------------------------------- optimizer
+    def _optimizer(self, module: torch.nn.Module, lr: float) -> torch.optim.Optimizer:
+        h: Any = self.hparams
+        betas = tuple(h.betas)
+        if h.optimizer == "adam":
+            return torch.optim.Adam(module.parameters(), lr=lr, betas=betas)
+
+        # No decay on 1-D tensors (biases, norms, layer scales), weight-norm
+        # magnitudes and FiLM layers: decaying those shrinks the output scale
+        # or pulls the speaker conditioning towards zero.
+        decay, no_decay = [], []
+        for name, p in module.named_parameters():
+            keep = p.ndim <= 1 or name.endswith("original0") or "film" in name
+            (no_decay if keep else decay).append(p)
+
+        return torch.optim.AdamW(
+            [
+                {"params": decay, "weight_decay": h.weight_decay},
+                {"params": no_decay, "weight_decay": 0.0},
+            ],
+            lr=lr,
+            betas=betas,
+        )
+
+    def _lr_factor(self, batch: int) -> float:
+        h: Any = self.hparams
+        if batch < h.warmup_batches:
+            return (batch + 1) / h.warmup_batches
+
+        progress = min(
+            1.0, (batch - h.warmup_batches) / (h.lr_decay_batches - h.warmup_batches)
+        )
+        return h.lr_min_ratio + (1 - h.lr_min_ratio) * 0.5 * (
+            1 + math.cos(math.pi * progress)
+        )
+
     def configure_optimizers(self):
         h: Any = self.hparams
-        opt_g = torch.optim.Adam(
-            self.model.parameters(), lr=h.lr_g, betas=tuple(h.betas)
-        )
-        opt_d = torch.optim.Adam(
-            self.discriminator.parameters(), lr=h.lr_d, betas=tuple(h.betas)
-        )
-        return [opt_g, opt_d]
+        opt_g = self._optimizer(self.model, h.lr_g)
+        opt_d = self._optimizer(self.discriminator, h.lr_d)
+        if h.lr_schedule == "constant":
+            return [opt_g, opt_d]
+
+        # Stepped once per batch in training_step (manual optimization).
+        schedulers = [
+            torch.optim.lr_scheduler.LambdaLR(o, self._lr_factor)
+            for o in (opt_g, opt_d)
+        ]
+
+        return [opt_g, opt_d], schedulers

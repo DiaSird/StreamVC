@@ -11,6 +11,9 @@ in 20 ms chunks. The architectural latency is 60 ms, as in the paper.
 
 ![StreamVC architecture (A) and training (B)](docs/img/streamvc_overview.svg)
 
+The figure shows the paper model (`architecture: v1`). StreamVC-v2 (below) keeps the same
+data flow, inputs, pseudo-labels and latency and swaps the networks.
+
 - **Content encoder (paper 2.2.1, 2.3.1):** trained to predict HuBERT pseudo-labels: features
   of HuBERT-Base layer 7, clustered with mini-batch k-means into 100 units. The last activation
   before the LayerNorm and the projection is the content latent passed to the decoder, with
@@ -33,6 +36,47 @@ in 20 ms chunks. The architectural latency is 60 ms, as in the paper.
 `tests/test_model.py` checks that streaming in chunks of 20 ms or 60 ms gives the same output
 as one offline pass (max. difference < 1e-5), and that changing future input never changes
 past output.
+
+### StreamVC-v2 (`configs/streamvc_v2.yaml`)
+
+An optional, faster generator with a current GAN-vocoder recipe, selected with
+`model.architecture: v2`. Everything outside the networks is unchanged: 16 kHz, 20 ms frames,
+HuBERT pseudo-labels (the same k-means file), Yin f0 / energy, the losses and their weights,
+the 2-frame lookahead and the 60 ms architectural latency.
+
+| Part           | v1 (paper)                                  | v2                                                                     |
+| -------------- | ------------------------------------------- | ---------------------------------------------------------------------- |
+| Encoders       | SoundStream, residual units at 16 kHz       | strided stem to 200 Hz / 50 Hz + causal ConvNeXt blocks                |
+| Speaker pool   | attention, 1 query                          | attention, 4 queries                                                   |
+| Decoder        | SoundStream + FiLM, waveform at 16 kHz      | causal ConvNeXt + FiLM at 50 / 200 Hz, predicts an STFT (n_fft 320, hop 80), causal iSTFT (Vocos-style) |
+| Parameters     | 31.0M                                       | 16.2M                                                                  |
+| Discriminators | MelGAN waveform + SoundStream STFT          | HiFi-GAN multi-period + multi-resolution spectrogram                   |
+| Optimizer      | Adam 1e-4, betas (0.5, 0.9), constant       | AdamW 2e-4, betas (0.8, 0.99), weight decay 0.01, warm-up + cosine     |
+
+The iSTFT overlap-add (15 ms) is part of the 40 ms lookahead, not added to it: output sample n
+only depends on frames up to n, and the decoder learns to place the overlap inside the
+lookahead budget. The streaming == offline and causality tests run for both architectures.
+
+Measured with the same benchmark as the table under *Conversion* (random weights, the speed does
+not depend on them):
+
+| Device         | Chunk | v1 p95 / latency      | v2 p95 / latency      |
+| -------------- | ----- | --------------------- | --------------------- |
+| CUDA           | 20 ms | 17.1 ms / 77 ms       | 14.3 ms / 74 ms       |
+| CPU, 8 threads | 20 ms | 36.0 ms / not real time | 16.5 ms / 77 ms     |
+| CPU, 1 thread  | 20 ms | 35.0 ms / not real time | 16.1 ms / 76 ms     |
+| CPU offline    | -     | RTF 0.21              | RTF 0.012             |
+
+Training memory (bf16): v2 peaks at 4.9 GB reserved with batch 8 x 1.28 s (v1: 5.2 GB). The
+quality of v2 has not been measured against v1 yet (that needs full training runs); a short
+run trains stably. A v2 checkpoint cannot be resumed as v1 or the other way round.
+
+**Why AdamW?** The paper inherits SoundStream's Adam. AdamW with `weight_decay: 0` is the same
+update, so the paper configs keep `optimizer: adam`. With weight decay, AdamW decouples it from
+the adaptive step (Adam's L2 penalty is rescaled per parameter); v2 decays only weight matrices
+and convolution kernels, not biases, norms, layer scales, weight-norm gains or FiLM layers.
+Switching the optimizer of an existing run changes the optimizer state layout, so start a new
+run (or resume with the same `optimizer`).
 
 ### Licensing
 
@@ -186,6 +230,36 @@ page is plain HTML, CSS and JavaScript.
   others (`utils/downloader`).
 - **Language:** English or 日本語 (`web_ui/static/translations/<lang>.json`).
 
+## Rust app (`stream_vc/`)
+
+A native app that runs trained models without Python: a CLI and a desktop GUI (egui) for live
+microphone conversion and file conversion. The inference code is a port of the PyTorch model
+(both architectures, the Yin features and the resampler); `cargo test` checks it against Python
+outputs (max. difference 1.3e-5).
+
+```bash
+# 1. export the generator (weight norm folded, fp32, config in the metadata)
+python convert.py --ckpt lightning_logs/version_0/checkpoints/last.ckpt --export_safetensors model.safetensors
+
+# 2. build and run (Rust 1.85+)
+cd stream_vc
+cargo run --release --bin stream-vc -- devices
+cargo run --release --bin stream-vc -- convert --model ../model.safetensors \
+    --source speech.wav --reference target_speaker.wav --output converted.wav --mode streaming --chunk-frames 1
+cargo run --release --bin stream-vc -- live --model ../model.safetensors --reference target_speaker.wav --chunk-frames 2
+cargo run --release --bin stream-vc-gui -- ../model.safetensors target_speaker.wav   # arguments optional
+```
+
+- `core/` (`stream_vc_core`): model, Yin, resampler, WAV I/O, live audio (cpal), and the
+  `stream-vc` CLI with the options of `convert.py` / `realtime.py`.
+- `gui/` (`stream_vc_gui`): macOS-style window (traffic-light title bar, sidebar, cards). Drop a
+  `.safetensors` model or a `.wav` voice on the window, pick devices, start / stop live
+  conversion with level meters and latency statistics, or convert files.
+- Audio files: WAV only (any PCM / float format, mixed to mono).
+- CPU timing of the Rust CLI (12.8 s LibriTTS utterance): v2 20 ms chunks p95 10.1 ms (70 ms
+  end-to-end latency), offline RTF 0.036; v1 needs 40 ms chunks (p95 29.9 ms, 110 ms).
+- Fixtures for the parity tests: `python stream_vc/tools/make_fixtures.py`.
+
 ## Layout
 
 ```
@@ -194,7 +268,9 @@ convert.py               command-line conversion (streaming or offline), generat
 realtime.py              live microphone -> speaker conversion (sounddevice)
 web_ui/                  browser UI: server.py, trainer_process.py, static/ (html, css, js, translations)
 configs/                 YAML configs
+stream_vc/               Rust app: core/ (inference, CLI), gui/ (egui desktop app)
 models/                  streaming.py (causal / streamable convs), streamvc.py (generator),
+                         streamvc_v2.py (ConvNeXt encoders, iSTFT decoder),
                          pitch.py (Yin f0 + energy), discriminators.py, losses.py,
                          lightning_module.py
 dataloaders/             index.py (audio header cache), dataset.py, datamodule.py

@@ -12,7 +12,9 @@ from utils.live import StreamResampler
 from utils.resample import resample
 
 
-@pytest.mark.parametrize("rates", [(48000, 16000), (16000, 48000), (44100, 16000), (16000, 16000)])
+@pytest.mark.parametrize(
+    "rates", [(48000, 16000), (16000, 48000), (44100, 16000), (16000, 16000)]
+)
 def test_stream_resampler_matches_offline(rates):
     a, b = rates
     rng = np.random.default_rng(0)
@@ -73,7 +75,10 @@ def test_live_session_converts(monkeypatch, tmp_path):
     ckpt = tmp_path / "gen.pt"
     hp = dict(content_channels=8, speaker_channels=4, decoder_channels=4)
     torch.save(
-        {"hyper_parameters": hp, "state_dict": {f"model.{k}": v for k, v in model.state_dict().items()}},
+        {
+            "hyper_parameters": hp,
+            "state_dict": {f"model.{k}": v for k, v in model.state_dict().items()},
+        },
         ckpt,
     )
     engine = StreamVCEngine(str(ckpt), device="cpu")

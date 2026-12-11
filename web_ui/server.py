@@ -322,7 +322,11 @@ class LiveState:
                 raise ApiError("too_short")
             try:
                 self.session = live.LiveSession(
-                    engine, ref, device("input"), device("output"), chunk,
+                    engine,
+                    ref,
+                    device("input"),
+                    device("output"),
+                    chunk,
                     passthrough=bool(body.get("passthrough")),
                 )
             except Exception as exc:  # PortAudio errors (busy device, bad rate, ...)

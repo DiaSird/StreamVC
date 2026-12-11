@@ -15,6 +15,7 @@ Only the generator is used; HuBERT and the discriminators are not needed.
 
 from __future__ import annotations
 
+import inspect
 import time
 from dataclasses import dataclass, field
 
@@ -31,18 +32,8 @@ def load_generator(ckpt_path: str, device: str = "cpu") -> tuple[StreamVC, dict]
     """StreamVC generator from a Lightning checkpoint (or an exported .pt)."""
     data = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     hp = dict(data.get("hyper_parameters", {}))
-    keys = (
-        "content_channels",
-        "content_dim",
-        "speaker_channels",
-        "speaker_dim",
-        "decoder_channels",
-        "num_units",
-        "lookahead",
-        "use_f0",
-        "sample_rate",
-    )
-    model = StreamVC(**{k: hp[k] for k in keys if k in hp})
+    keys = inspect.signature(StreamVC.__init__).parameters  # includes architecture
+    model = StreamVC(**{k: v for k, v in hp.items() if k in keys and k != "self"})
     prefix = "model."
     state = {
         k[len(prefix) :]: v
@@ -72,6 +63,59 @@ def export_generator(ckpt_path: str, out_path: str) -> None:
         },
         out_path,
     )
+
+
+def export_safetensors(ckpt_path: str, out_path: str) -> dict:
+    """Inference weights for the Rust app (stream_vc/): folded, fp32, + config.
+
+    Weight normalization is folded into plain weights; the pseudo-label head is
+    left out. The model configuration is stored as JSON in the metadata
+    ("streamvc_config").
+    """
+    model, hp = load_generator(ckpt_path, "cpu")
+    return save_safetensors(model, hp, out_path)
+
+
+def save_safetensors(
+    model: StreamVC, hp: dict, out_path: str, extra: dict | None = None
+) -> dict:
+    """Write a (weight-norm folded) generator for the Rust app; see export_safetensors."""
+    import json
+
+    from safetensors.torch import save_file
+
+    import copy
+
+    model = copy.deepcopy(model)
+    for module in model.modules():  # fold weight normalization
+        if parametrize.is_parametrized(module, "weight"):
+            parametrize.remove_parametrizations(
+                module, "weight", leave_parametrized=True
+            )
+    params = inspect.signature(StreamVC.__init__).parameters
+    config = {
+        k: p.default
+        for k, p in params.items()
+        if p.default is not inspect.Parameter.empty
+    }
+    config.update({k: v for k, v in hp.items() if k in params and k != "self"})
+    config.update(
+        architecture=model.architecture,
+        hop=model.hop,
+        lookahead=model.lookahead,
+        sample_rate=model.sample_rate,
+        use_f0=model.use_f0,
+        latency_ms=model.latency_ms,
+        format_version=1,
+    )
+    state = {
+        k: v.detach().float().contiguous()
+        for k, v in model.state_dict().items()
+        if not k.startswith("content_head")
+    }
+    state.update(extra or {})
+    save_file(state, out_path, metadata={"streamvc_config": json.dumps(config)})
+    return config
 
 
 @dataclass

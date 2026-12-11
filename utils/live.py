@@ -70,8 +70,13 @@ class StreamResampler:
         # Left padding of resample() supplies zeros before the buffer; the
         # buffer keeps `width` real samples of history, so only outputs at or
         # after start + width are exact (all earlier ones were emitted).
-        y = resample(torch.from_numpy(self.buffer), self.orig_sr, self.new_sr,
-                     LOWPASS_WIDTH, ROLLOFF).numpy()
+        y = resample(
+            torch.from_numpy(self.buffer),
+            self.orig_sr,
+            self.new_sr,
+            LOWPASS_WIDTH,
+            ROLLOFF,
+        ).numpy()
         first = self.start * self.new // self.orig
         out = y[self.emitted - first : ready - first]
         self.emitted = ready
@@ -192,7 +197,9 @@ class LiveSession:
             outdata[filled:, 0] = 0
             if self.blocks > 2:
                 self.underruns += 1
-        self.out_level = max(self.out_level, float(np.abs(outdata[:, 0]).max(initial=0.0)))
+        self.out_level = max(
+            self.out_level, float(np.abs(outdata[:, 0]).max(initial=0.0))
+        )
 
     # --------------------------------------------------------- worker thread
     def _work(self) -> None:
@@ -240,7 +247,8 @@ class LiveSession:
         block_ms = 1000 * self.block / self.rate
         device_ms = 1000 * (sum(self.stream.latency) if self.stream.active else 0.0)
         resample_ms = 1000 * (
-            self.to_model.delay / self.rate + self.to_device.delay / self.engine.sample_rate
+            self.to_model.delay / self.rate
+            + self.to_device.delay / self.engine.sample_rate
         )
         p95 = float(np.percentile(ms, 95))
         in_level, out_level = self.in_level, self.out_level
@@ -258,7 +266,8 @@ class LiveSession:
             "underruns": self.underruns,
             "xruns": self.overflows,
             "latency_ms": round(
-                self.engine.model.latency_ms + block_ms + p95 + resample_ms + device_ms, 1
+                self.engine.model.latency_ms + block_ms + p95 + resample_ms + device_ms,
+                1,
             ),
             "device_latency_ms": round(device_ms, 1),
             "in_level": round(in_level, 3),

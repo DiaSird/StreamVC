@@ -1,0 +1,30 @@
+[package]
+name = "stream_vc_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+name = "stream_vc_core"
+
+[[bin]]
+name = "stream-vc"
+path = "src/bin/stream-vc.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+cpal.workspace = true
+hound.workspace = true
+libm.workspace = true
+matrixmultiply.workspace = true
+safetensors.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

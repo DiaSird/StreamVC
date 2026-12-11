@@ -19,6 +19,10 @@ encoder / decoder (Zeghidour et al. 2021, Fig. 3):
 * Decoder: C = 40, input = content latent (64) + f0/energy features (10),
   conditioned on the speaker embedding by FiLM between residual units.
 
+`architecture="v2"` (StreamVC-v2, models/streamvc_v2.py) replaces the three
+SoundStream networks with causal ConvNeXt encoders and a Vocos-style iSTFT
+decoder at the same interface and latency.
+
 Everything is causal. With `models.streaming.streaming(model)` the content
 encoder, the f0 features and the decoder run 20 ms chunk by chunk and give
 the same output as one offline pass (see tests/test_model.py).
@@ -35,6 +39,7 @@ from torch.nn.utils.parametrizations import weight_norm
 
 from models.pitch import NUM_FEATURES, PitchEnergy
 from models.streaming import CausalConv1d, CausalConvTranspose1d
+from models.streamvc_v2 import ConvNeXtEncoder, ISTFTDecoder, MultiQueryPooling
 
 STRIDES = (2, 4, 5, 8)
 HOP = 320  # product of STRIDES
@@ -173,7 +178,14 @@ class StreamVC(nn.Module):
         lookahead: Output frame t reconstructs input frame t - lookahead
             (paper: 2 frames; with the 3-frame f0 window -> 60 ms latency).
         use_f0: Feed the f0 / energy features (paper ablation: on).
-        weight_norm: Weight normalization on all convolutions.
+        weight_norm: Weight normalization on all convolutions (v1 only).
+        architecture: "v1" = paper (SoundStream networks); "v2" = causal
+            ConvNeXt encoders + iSTFT decoder (models/streamvc_v2.py). For v2
+            the *_channels arguments are the widths at 50 Hz (e.g. 256 / 128
+            / 384).
+        encoder_blocks / decoder_blocks: v2 ConvNeXt blocks at 50 Hz.
+        speaker_heads: v2 attention pooling queries.
+        istft_n_fft / istft_hop: v2 synthesis STFT (hop must divide 320).
     """
 
     def __init__(
@@ -188,24 +200,69 @@ class StreamVC(nn.Module):
         use_f0: bool = True,
         weight_norm: bool = True,
         sample_rate: int = 16000,
+        architecture: str = "v1",
+        encoder_blocks: int = 6,
+        decoder_blocks: int = 8,
+        speaker_heads: int = 4,
+        istft_n_fft: int = 320,
+        istft_hop: int = 80,
     ) -> None:
         super().__init__()
+        if architecture not in ("v1", "v2"):
+            raise ValueError(f"architecture must be 'v1' or 'v2', not {architecture!r}")
+        self.architecture = architecture
         self.hop = HOP
         self.lookahead = lookahead
         self.sample_rate = sample_rate
         self.use_f0 = use_f0
-        self.content_encoder = Encoder(content_channels, content_dim, weight_norm)
+        # Registration order = parameter order (kept as in v1 so that optimizer
+        # states of older checkpoints still line up when resuming).
+        v1 = architecture == "v1"
+        if not v1 and istft_n_fft - istft_hop > lookahead * HOP:
+            raise ValueError("the iSTFT overlap must fit in the lookahead")
+        self.content_encoder = (
+            Encoder(content_channels, content_dim, weight_norm)
+            if v1
+            else ConvNeXtEncoder(content_channels, content_dim, encoder_blocks)
+        )
         self.content_norm = nn.LayerNorm(content_dim)
         self.content_head = nn.Linear(content_dim, num_units)
-        self.speaker_encoder = Encoder(speaker_channels, speaker_dim, weight_norm)
-        self.speaker_pool = AttentionPooling(speaker_dim)
+        self.speaker_encoder = (
+            Encoder(speaker_channels, speaker_dim, weight_norm)
+            if v1
+            else ConvNeXtEncoder(
+                speaker_channels, speaker_dim, max(2, encoder_blocks // 2)
+            )
+        )
+        self.speaker_pool = (
+            AttentionPooling(speaker_dim)
+            if v1
+            else MultiQueryPooling(speaker_dim, speaker_heads)
+        )
+
         self.pitch = PitchEnergy(sample_rate, HOP)
         in_dim = content_dim + (NUM_FEATURES if use_f0 else 0)
-        self.decoder = Decoder(decoder_channels, in_dim, speaker_dim, weight_norm)
+
+        self.decoder = (
+            Decoder(decoder_channels, in_dim, speaker_dim, weight_norm)
+            if v1
+            else ISTFTDecoder(
+                decoder_channels,
+                in_dim,
+                speaker_dim,
+                decoder_blocks,
+                istft_n_fft,
+                istft_hop,
+                HOP,
+            )
+        )
 
     @property
     def latency_ms(self) -> float:
-        """Architectural latency: one frame plus the lookahead (paper: 60 ms)."""
+        """Architectural latency: one frame plus the lookahead (paper: 60 ms).
+
+        v2 spends part of the lookahead on the iSTFT overlap, so it is the same.
+        """
         return 1000 * self.hop * (1 + self.lookahead) / self.sample_rate
 
     def speaker_embedding(

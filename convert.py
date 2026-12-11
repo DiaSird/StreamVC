@@ -12,6 +12,8 @@ Usage:
     python convert.py ... --mode streaming --chunk_frames 1 --device cpu
     # export only the converter weights (small file without discriminators):
     python convert.py --ckpt last.ckpt --export streamvc_generator.pt
+    # weights for the Rust app (stream_vc/):
+    python convert.py --ckpt last.ckpt --export_safetensors streamvc.safetensors
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ import json
 import torch
 
 from utils.audio import load_audio_segment, save_audio, to_mono
-from utils.inference import StreamVCEngine, export_generator
+from utils.inference import StreamVCEngine, export_generator, export_safetensors
 
 
 def parse_args() -> argparse.Namespace:
@@ -46,11 +48,19 @@ def parse_args() -> argparse.Namespace:
         "--threads", type=int, default=0, help="CPU threads (0 = torch default)"
     )
     p.add_argument("--export", help="Write the generator weights to this file and exit")
+    p.add_argument(
+        "--export_safetensors",
+        help="Write folded fp32 weights + config for the Rust app and exit",
+    )
     return p.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    if args.export_safetensors:
+        config = export_safetensors(args.ckpt, args.export_safetensors)
+        print(f"Saved {args.export_safetensors} ({config['architecture']})")
+        return
     if args.export:
         export_generator(args.ckpt, args.export)
         print(f"Saved {args.export}")

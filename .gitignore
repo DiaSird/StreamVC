@@ -10,3 +10,4 @@ docs/claude/
 # Config files
 configs/*_local.yaml
 configs/streamvc_small_6GB.yaml
+configs/streamvc_v2_6GB.yaml

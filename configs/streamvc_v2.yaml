@@ -1,0 +1,98 @@
+# StreamVC-v2 - faster generator, modern GAN recipe, same 60 ms latency.
+# Usage: python train.py fit -c configs/streamvc_v2.yaml
+#
+# Differences from configs/streamvc_small.yaml (paper model):
+#   generator      causal ConvNeXt encoders (work at 200 / 50 Hz instead of
+#                  16 kHz) + Vocos-style decoder that predicts a short STFT
+#                  (n_fft 320, hop 80) and synthesizes it with a causal iSTFT;
+#                  16M parameters instead of 31M, ~17x less CPU time offline.
+#   speaker        attention pooling with 4 learnable queries instead of 1.
+#   discriminators HiFi-GAN multi-period (MPD) + multi-resolution spectrogram
+#                  (MRD) instead of MelGAN waveform + SoundStream STFT.
+#   optimizer      AdamW (betas 0.8 / 0.99, weight decay 0.01 on weight
+#                  matrices only), 1k-batch warm-up and cosine decay.
+# Unchanged: 16 kHz, 20 ms frames, HuBERT-Base layer 7 pseudo-labels with the
+# same k-means file, Yin f0 / energy, losses and their weights, 2-frame
+# lookahead (60 ms architectural latency: the iSTFT overlap of 15 ms is part
+# of the lookahead, not added to it).
+#
+# Steps: one batch = 2 Lightning steps once the discriminator runs.
+# A v2 checkpoint cannot be resumed as v1 (or the other way round).
+seed_everything: 42
+trainer:
+  accelerator: auto
+  devices: 1
+  precision: bf16-mixed # measured peak 4.9 GB reserved at batch 8
+  max_steps: 600000 # ~300k batches
+  log_every_n_steps: 50
+  val_check_interval: 2000 # batches
+  check_val_every_n_epoch: null
+  callbacks:
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        monitor: val/loss
+        save_top_k: 3
+        filename: "{step:08d}-{val/loss:.3f}"
+        auto_insert_metric_name: false
+    # Periodic checkpoint for resuming: keeps the newest one plus last.ckpt.
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        every_n_train_steps: 2000
+        save_top_k: 1
+        save_last: true
+        filename: "step{step:08d}"
+        auto_insert_metric_name: false
+
+model:
+  architecture: v2
+  content_channels: 256 # width at 50 Hz (128 at 200 Hz)
+  content_dim: 64 # soft-unit latent fed to the decoder (as in the paper)
+  speaker_channels: 128
+  speaker_dim: 128
+  decoder_channels: 384 # width at 50 Hz (192 at 200 Hz)
+  encoder_blocks: 6 # ConvNeXt blocks at 50 Hz (speaker encoder: half)
+  decoder_blocks: 8
+  speaker_heads: 4
+  istft_n_fft: 320
+  istft_hop: 80 # must divide 320; n_fft - hop must fit in the lookahead
+  lookahead: 2 # 60 ms architectural latency
+  use_f0: true
+  sample_rate: 16000
+  teacher_name: facebook/hubert-base-ls960
+  teacher_layer: 7
+  num_units: 100
+  kmeans_path: outputs/kmeans/hubert_base_l7_k100.pt # shared with v1
+  kmeans_frames: 1000000
+  lambda_adv: 1.0
+  lambda_feat: 100.0
+  lambda_rec: 1.0
+  lambda_ce: 1.0
+  disc_start: 20000 # batches of reconstruction-only warm-up
+  optimizer: adamw
+  weight_decay: 0.01
+  lr_g: 0.0002
+  lr_d: 0.0002
+  betas: [0.8, 0.99]
+  lr_schedule: cosine
+  warmup_batches: 1000
+  lr_decay_batches: 300000 # = max_steps / 2
+  lr_min_ratio: 0.05
+  grad_clip: 10.0
+  wave_scales: 0
+  stft_ffts: []
+  mpd_periods: [2, 3, 5, 7, 11]
+  mrd_ffts: [512, 1024, 2048]
+
+data:
+  # One folder or a list of folders, searched recursively for .wav/.flac/.ogg/.mp3.
+  train_dir:
+    - data/LibriTTS/train-clean-100 # k-means uses random files of all folders
+    - data/LibriTTS/train-clean-360
+    - data/LibriTTS/train-other-500
+  val_dir: data/LibriTTS/dev-clean # null disables validation
+  segment_seconds: 1.28
+  ref_seconds: 3.0
+  val_segment_seconds: 2.56
+  batch_size: 8 # 8 x 1.28 s: 4.9 GB peak (bf16); 10 needs 5.9 GB
+  num_workers: 4
+  pin_memory: true
