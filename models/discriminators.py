@@ -99,11 +99,13 @@ class STFTDiscriminator(nn.Module):
                 window=self.window,
                 return_complex=True,
             )  # (B, F, T)
+
         x = torch.stack([spec.real, spec.imag], dim=1).transpose(2, 3)  # (B, 2, T, F)
         feats = []
         for layer in self.layers:
             x = F.leaky_relu(layer(x), 0.2)
             feats.append(x)
+
         return self.out(x), feats
 
 
@@ -183,10 +185,12 @@ class _ResolutionDiscriminator(nn.Module):
                 return_complex=True,
             ).abs()
             x = torch.log(spec.clamp_min(1e-5))[:, None].transpose(2, 3)  # (B, 1, T, F)
+
         feats = []
         for layer in self.layers:
             x = F.leaky_relu(layer(x), 0.1)
             feats.append(x)
+
         return self.out(x), feats
 
 

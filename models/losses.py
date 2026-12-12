@@ -58,15 +58,18 @@ class MultiScaleMelLoss(nn.Module):
         spec = torch.stft(
             wav, n_fft, n_fft // 4, window=window, return_complex=True
         ).abs()
+
         # Small windows have few frequency bins: fewer mel bands than bins.
         n_mels = min(self.n_mels, n_fft // 4)
         fb = mel_filterbank(n_fft, n_mels, self.sample_rate).to(wav.device)
+
         return fb @ spec  # (B, n_mels, T)
 
     def forward(self, fake: torch.Tensor, real: torch.Tensor) -> torch.Tensor:
         with torch.autocast(fake.device.type, enabled=False):
             fake, real = fake.float(), real.float()
             total = fake.new_zeros(())
+
             for n_fft in self.sizes:
                 a, b = self.mel(fake, n_fft), self.mel(real, n_fft)
                 l1 = (a - b).abs().mean()
@@ -78,6 +81,7 @@ class MultiScaleMelLoss(nn.Module):
                     .mean()
                 )
                 total = total + l1 + math.sqrt(n_fft / 2) * log_l2
+
             return total / len(self.sizes)
 
 
@@ -92,6 +96,7 @@ def generator_losses(real_outs, fake_outs) -> tuple[torch.Tensor, torch.Tensor]:
     """Returns (adversarial loss, feature loss)."""
     adv = fake_outs[0][0].new_zeros((), dtype=torch.float32)
     feat, n_feat = adv.clone(), 0
+
     for (_, real_feats), (fake, fake_feats) in zip(real_outs, fake_outs):
         adv = adv + F.relu(1 - fake.float()).mean()
         for r, f in zip(real_feats, fake_feats):

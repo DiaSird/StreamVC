@@ -59,7 +59,9 @@ class VoiceDataset(Dataset):
         paths, frames, rates = [], [], []
         # Roots are independent (often separate folders / disks): scan them in parallel.
         with ThreadPoolExecutor(max(1, len(roots))) as pool:
-            scans = list(pool.map(lambda r: scan_audio(r, use_cache=use_index_cache), roots))
+            scans = list(
+                pool.map(lambda r: scan_audio(r, use_cache=use_index_cache), roots)
+            )
         for p, f, sr in scans:
             paths += p
             frames.append(f)

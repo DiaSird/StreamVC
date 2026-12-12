@@ -22,7 +22,11 @@ use stream_vc_core::model::Model;
 use stream_vc_core::resample::resample;
 
 #[derive(Parser, Debug)]
-#[command(name = "stream-vc", version, about = "StreamVC real-time voice conversion (no subcommand: open the GUI)")]
+#[command(
+    name = "stream-vc",
+    version,
+    about = "StreamVC real-time voice conversion (no subcommand: open the GUI)"
+)]
 pub struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -79,7 +83,14 @@ enum Command {
 
 /// First arguments that select command-line mode instead of the GUI.
 pub const COMMANDS: &[&str] = &[
-    "convert", "live", "devices", "help", "-h", "--help", "-V", "--version",
+    "convert",
+    "live",
+    "devices",
+    "help",
+    "-h",
+    "--help",
+    "-V",
+    "--version",
 ];
 
 pub fn run() -> Result<()> {

@@ -149,7 +149,10 @@ def test_index_refresh_tracks_changes(tmp_path):
     def scan():
         ix._MEMO.clear()
         paths, frames, _ = ix.scan_audio(tmp_path)
-        return {os.path.relpath(p, tmp_path).replace(os.sep, "/"): int(n) for p, n in zip(paths, frames)}
+        return {
+            os.path.relpath(p, tmp_path).replace(os.sep, "/"): int(n)
+            for p, n in zip(paths, frames)
+        }
 
     write("a/1.wav", 1.0)
     write("a/b/2.wav", 0.5)

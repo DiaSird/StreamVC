@@ -120,7 +120,12 @@ def _load_manifest(path: Path) -> tuple[dict[str, FileRow], dict[str, int] | Non
         for line in body.splitlines():
             parts = line.split("\t")
             if len(parts) == 5:
-                files[parts[0]] = (int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4]))
+                files[parts[0]] = (
+                    int(parts[1]),
+                    int(parts[2]),
+                    int(parts[3]),
+                    int(parts[4]),
+                )
             elif len(parts) == 3 and parts[0] == _DIR:
                 dirs[parts[1]] = int(parts[2])
     except ValueError:
@@ -170,7 +175,10 @@ def _root_listing(root: Path) -> Listing:
 
 
 def _refresh(
-    root: Path, files: dict[str, FileRow], dirs: dict[str, int], pool: ThreadPoolExecutor
+    root: Path,
+    files: dict[str, FileRow],
+    dirs: dict[str, int],
+    pool: ThreadPoolExecutor,
 ) -> Listing:
     """Current (files, dirs), reusing the cached files of unchanged directories."""
     base = str(root)
@@ -210,7 +218,9 @@ def _refresh(
     return found, current
 
 
-def scan_audio(root: str | Path, use_cache: bool = True, num_threads: int = 32) -> Result:
+def scan_audio(
+    root: str | Path, use_cache: bool = True, num_threads: int = 32
+) -> Result:
     """Index all audio files under `root`.
 
     Returns:
@@ -251,7 +261,10 @@ def scan_audio(root: str | Path, use_cache: bool = True, num_threads: int = 32) 
                 todo.append(rel)
         if todo:
             if len(todo) > 1000:
-                print(f"[data] reading headers of {len(todo)} files under {root}", flush=True)
+                print(
+                    f"[data] reading headers of {len(todo)} files under {root}",
+                    flush=True,
+                )
             infos = pool.map(_probe, (str(root / rel) for rel in todo), chunksize=64)
             for rel, (frames, rate) in zip(todo, infos):
                 size, mtime = found[rel]
@@ -259,9 +272,11 @@ def scan_audio(root: str | Path, use_cache: bool = True, num_threads: int = 32) 
 
     rows = dict(sorted(rows.items()))
     # The root's own mtime is ignored: saving the manifest changes it.
-    dirs_changed = cached_dirs is None or any(
-        cached_dirs.get(d) != m for d, m in dirs.items() if d
-    ) or len(dirs) != len(cached_dirs)
+    dirs_changed = (
+        cached_dirs is None
+        or any(cached_dirs.get(d) != m for d, m in dirs.items() if d)
+        or len(dirs) != len(cached_dirs)
+    )
     if use_cache and (todo or rows.keys() != cached.keys() or dirs_changed):
         _save_manifest(manifest, rows, dirs)
 

@@ -49,11 +49,13 @@ class StreamVCModule(pl.LightningModule):
         decoder_channels: Decoder C (40).
         lookahead: Frames between input and the output it is paired with (2).
         use_f0: Whitened f0 + energy side information (on).
+
     Args (pseudo-labels, used only during training):
         teacher_name, teacher_layer: SSL model and layer (HuBERT-Base, 7).
         num_units: k-means clusters (100).
         kmeans_path: Centroid file; fitted on the training data if missing.
         kmeans_frames: 20 ms frames used to fit k-means.
+
     Args (losses and optimization):
         architecture: "v1" (paper) or "v2" (ConvNeXt encoders + iSTFT decoder).
         encoder_blocks, decoder_blocks, speaker_heads, istft_n_fft, istft_hop:
@@ -116,6 +118,7 @@ class StreamVCModule(pl.LightningModule):
     ) -> None:
         super().__init__()
         self.save_hyperparameters()
+
         self.automatic_optimization = False
         self.model = StreamVC(
             content_channels=content_channels,
@@ -134,6 +137,7 @@ class StreamVCModule(pl.LightningModule):
             istft_n_fft=istft_n_fft,
             istft_hop=istft_hop,
         )
+
         if optimizer not in ("adam", "adamw"):
             raise ValueError(f"optimizer must be 'adam' or 'adamw', not {optimizer!r}")
         if lr_schedule not in ("constant", "cosine"):
@@ -142,6 +146,7 @@ class StreamVCModule(pl.LightningModule):
             )
         if lr_schedule == "cosine" and lr_decay_batches <= warmup_batches:
             raise ValueError("lr_decay_batches must be larger than warmup_batches")
+
         self.discriminator = Discriminators(
             wave_scales,
             stft_ffts=tuple(stft_ffts),
@@ -159,6 +164,7 @@ class StreamVCModule(pl.LightningModule):
         h: Any = self.hparams
         datamodule = getattr(self.trainer, "datamodule", None)
         data_sr = getattr(datamodule, "sample_rate", h.sample_rate)
+
         if data_sr != h.sample_rate:
             raise ValueError(
                 f"data.sample_rate={data_sr}, model.sample_rate={h.sample_rate}"
@@ -166,6 +172,7 @@ class StreamVCModule(pl.LightningModule):
         if self._teacher is None:
             self._teacher = Teacher(h.teacher_name, h.teacher_layer, self.device)
             self._teacher.load_kmeans(h.kmeans_path)
+
         self._teacher.to(self.device)
 
     def on_validation_start(self) -> None:
@@ -186,15 +193,19 @@ class StreamVCModule(pl.LightningModule):
         delay = la * self.model.hop
         if self._teacher is None:
             raise RuntimeError("the pseudo-label teacher is loaded in on_fit_start")
+
         labels = self._teacher.labels(wav)  # (B, T)
         speaker = self.model.speaker_embedding(batch["ref"], batch["ref_length"])
         out, logits = self.model(wav, speaker)
+
         target_logits = logits[:, la:] if la else logits
         target_labels = labels[:, : labels.shape[1] - la]
+
         ce = F.cross_entropy(
             target_logits.flatten(0, 1).float(), target_labels.flatten()
         )
         acc = (target_logits.argmax(-1) == target_labels).float().mean()
+
         return {
             "real": wav[:, : wav.shape[1] - delay],
             "fake": out[:, delay:],
